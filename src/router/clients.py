@@ -57,11 +57,12 @@ class GoogleApiClient:
         self.timeout = timeout
 
     def generate(self, request_payload: dict[str, object]) -> str:
-        if not self.api_key:
+        effective_key = (os.getenv("GEMINI_API_KEY") or self.api_key or "").strip()
+        if not effective_key:
             raise RuntimeError("GEMINI_API_KEY not set in environment.")
         url = (
             f"https://generativelanguage.googleapis.com/v1beta/models/"
-            f"{self.model}:generateContent?key={self.api_key}"
+            f"{self.model}:generateContent?key={effective_key}"
         )
         combined_text = (
             f"{request_payload.get('context', '')}\n\n"
