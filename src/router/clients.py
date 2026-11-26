@@ -1,3 +1,4 @@
+import urllib.error
 import json
 import os
 import urllib.request
@@ -100,4 +101,10 @@ class RoutedExecutor:
         backend = request_payload.get("backend", "local_qwen34")
         if backend == "google_api":
             return self.google_client.generate(request_payload)
-        return self.local_client.generate(request_payload)
+        try:
+            return self.local_client.generate(request_payload)
+        except (urllib.error.URLError, OSError, RuntimeError) as exc:
+            if self.google_client.is_configured():
+                return self.google_client.generate(request_payload)
+            return f"[Modelo local indisponivel ({exc}). Suba o Qwen 3.4 local ou use !gemini <msg>.]"
+
