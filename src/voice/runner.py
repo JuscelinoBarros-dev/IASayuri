@@ -84,6 +84,11 @@ class SayuriRuntime:
         self.bus.publish("sayuri/route_selected", request_payload["backend"])
         return self.executor.execute(request_payload)
 
+
+    def barge_in(self) -> None:
+        self.voice_adapter.stop_audio()
+        self.session.barge_in()
+
     def process_turn(self, transcript: str) -> str:
         reply = self.session.handle_voice_input(transcript)
         if reply:
