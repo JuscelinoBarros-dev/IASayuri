@@ -104,7 +104,7 @@ class RoutedExecutor:
         try:
             return self.local_client.generate(request_payload)
         except (urllib.error.URLError, OSError, RuntimeError) as exc:
-            if self.google_client.is_configured():
+            if getattr(self.google_client, "api_key", "") or os.environ.get("GEMINI_API_KEY", "").strip():
                 return self.google_client.generate(request_payload)
             return f"[Modelo local indisponivel ({exc}). Suba o Qwen 3.4 local ou use !gemini <msg>.]"
 
