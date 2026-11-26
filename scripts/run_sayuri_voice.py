@@ -29,6 +29,20 @@ from src.voice.loop import ContinuousVoiceLoop
 from src.voice.runner import SayuriRuntime
 
 
+def _load_env_file() -> None:
+    env_file = Path(".env")
+    if not env_file.exists():
+        return
+    for raw in env_file.read_text(encoding="utf-8").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        k, v = line.split("=", 1)
+        os.environ.setdefault(k.strip(), v.strip().strip('"').strip("'"))
+
+_load_env_file()
+
+
 def main() -> None:
     runtime = SayuriRuntime(project_root=PROJECT_ROOT)
     print("SayuriV3 iniciada! Fale no microfone ou digite no terminal (Enter).")
