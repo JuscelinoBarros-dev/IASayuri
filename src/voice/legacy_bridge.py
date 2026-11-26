@@ -31,6 +31,18 @@ class LegacyVoiceAdapter:
                 return fn()
         return None
 
+    def listen_once(self) -> str:
+        for mod in (self.voz_live_mod, self.voz_mod):
+            if mod is None:
+                continue
+            for fn_name in ("ouvir", "listen_once", "capturar_voz", "escutar", "recognize_speech"):
+                fn = getattr(mod, fn_name, None)
+                if callable(fn):
+                    result = fn()
+                    if result:
+                        return str(result).strip()
+        return ""
+
     def speak(self, text: str) -> bool:
         for mod in (self.voz_live_mod, self.voz_mod):
             if mod is None:
