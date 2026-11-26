@@ -1,0 +1,7 @@
+{
+  "default_backend": "local_qwen34",
+  "max_input_chars": 4000,
+  "max_context_chars": 6000,
+  "max_output_tokens_local": 512,
+  "max_output_tokens_google": 768
+}

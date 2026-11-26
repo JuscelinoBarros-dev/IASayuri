@@ -1,0 +1,23 @@
+# Histórico sensível, segredos e credenciais
+historico_sayuri.txt
+identidade_sayuri.txt
+.env
+*.env
+*secret*
+*credential*
+*token*
+
+# Logs, cache e arquivos temporários
+*.log
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Backups antigos e arquivos residuais do Windows
+*.bak*
+iniciar_sayuri.bat
+None
+Path
+str
+tuple[str]
+genai.Client
