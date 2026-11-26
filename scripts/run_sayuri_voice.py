@@ -1,3 +1,4 @@
+import time
 import os
 import select
 import sys
@@ -46,10 +47,12 @@ def main() -> None:
 
         print("[Ouvindo mic...]", end="\r", flush=True)
         spoken = runtime.voice_adapter.listen_once()
-        if spoken:
-            print(" " * 25, end="\r", flush=True)
-            print(f"[Você/Voz]: {spoken}", flush=True)
-            return spoken
+        print(" " * 25, end="\r", flush=True)
+        cleaned = (spoken or "").strip()
+        if len(cleaned) >= 2:
+            print(f"[Você/Voz]: {cleaned}", flush=True)
+            return cleaned
+        time.sleep(0.8)
         return ""
 
     orig_process = runtime.process_turn
