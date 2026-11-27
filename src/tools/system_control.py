@@ -15,6 +15,11 @@ ActionKind = Literal[
     "media",
     "open_app",
     "close_app",
+    "focus_window",
+    "open_folder",
+    "cpu_temp",
+    "network_info",
+    "battery_info",
     "process_info",
     "system_status",
     "read_file",
@@ -257,28 +262,303 @@ def _handle_process_check(low: str) -> SystemCommandResult | None:
     return None
 
 
+def _summarize_python_ast(raw_content: str) -> str:
+    import ast
+
+    try:
+        tree = ast.parse(raw_content)
+    except SyntaxError:
+        return ""
+    classes = [n.name for n in tree.body if isinstance(n, ast.ClassDef)]
+    funcs = [
+        n.name
+        for n in tree.body
+        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and not n.name.startswith("_")
+    ]
+    private_funcs = [
+        n.name
+        for n in tree.body
+        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name.startswith("_") and not n.name.startswith("__")
+    ]
+    pieces: list[str] = []
+    if classes:
+        pieces.append("classes: " + ", ".join(classes[:6]))
+    if funcs:
+        pieces.append("funções: " + ", ".join(funcs[:8]))
+    elif private_funcs:
+        pieces.append("auxiliares: " + ", ".join(private_funcs[:6]))
+    return "; ".join(pieces)
+
+
+def _extract_paragraphs(lines: list[str], max_items: int = 2, max_chars: int = 240) -> str:
+    paragraphs: list[str] = []
+    buf: list[str] = []
+    for line in lines:
+        s = line.strip().lstrip("#*- ").strip()
+        if not s:
+            if buf:
+                paragraphs.append(re.sub(r"\s+", " ", " ".join(buf)))
+                buf = []
+                if len(paragraphs) >= max_items:
+                    break
+            continue
+        buf.append(s)
+    if buf and len(paragraphs) < max_items:
+        paragraphs.append(re.sub(r"\s+", " ", " ".join(buf)))
+    joined = " | ".join(paragraphs)
+    return joined[:max_chars].strip()
+
+
 def _evaluate_file_locally(path: Path, low: str) -> str:
     size_bytes = path.stat().st_size
     raw_content = path.read_text(encoding="utf-8", errors="replace")
     lines = raw_content.splitlines()
     total_lines = len(lines)
-    snippet = raw_content[:4000]
 
-    errors = sum(1 for ln in lines if re.search(r"\b(?:error|erro|exception|traceback|critical|fail|falha)\b", ln, re.I))
-    warns = sum(1 for ln in lines if re.search(r"\b(?:warn|aviso|warning)\b", ln, re.I))
+    ext = path.suffix.lower()
+    summary_parts = [f"Arquivo {path.name} ({total_lines} linhas, {size_bytes} bytes)."]
 
-    head_preview = re.sub(r"\s+", " ", " ".join(lines[:6]))[:240]
-    tail_preview = re.sub(r"\s+", " ", " ".join(lines[-4:]))[:200] if total_lines > 6 else ""
+    if ext == ".py":
+        ast_summary = _summarize_python_ast(raw_content)
+        if ast_summary:
+            summary_parts.append(f"Estrutura: {ast_summary}.")
+    elif ext in {".md", ".txt", ".rst", ".log"}:
+        paras = _extract_paragraphs(lines, max_items=2, max_chars=240)
+        if paras:
+            summary_parts.append(f"Trecho: {paras}.")
 
-    summary_parts = [
-        f"Arquivo {path.name} ({total_lines} linhas, {size_bytes} bytes).",
-        f"Início: {head_preview}." if head_preview else "",
-    ]
-    if tail_preview and any(w in low for w in ("fim", "final", "ultimas", "últimas", "log", "avalia", "avaliar", "resume", "resumir")):
+    head_preview = re.sub(r"\s+", " ", " ".join(lines[:4]))[:180]
+    if head_preview and ext not in {".py", ".md", ".txt", ".rst", ".log"}:
+        summary_parts.append(f"Início: {head_preview}.")
+
+    tail_preview = re.sub(r"\s+", " ", " ".join(lines[-4:]))[:180] if total_lines > 4 else ""
+    if tail_preview and any(w in low for w in ("fim", "final", "ultimas", "log", "avalia", "avaliar", "resume", "resumir")):
         summary_parts.append(f"Trecho final: {tail_preview}.")
-    if errors or warns:
-        summary_parts.append(f"Ocorrências: {errors} erro(s) e {warns} aviso(s).")
+
+    if ext == ".log":
+        errors = sum(1 for ln in lines if re.search(r"\b(?:error|erro|exception|traceback|critical|fail|falha)\b", ln, re.I))
+        warns = sum(1 for ln in lines if re.search(r"\b(?:warn|aviso|warning)\b", ln, re.I))
+        if errors or warns:
+            summary_parts.append(f"Ocorrências: {errors} erro(s) e {warns} aviso(s).")
+
     return " ".join(p for p in summary_parts if p).strip()
+
+
+def _read_temp_file(p: Path) -> float | None:
+    try:
+        raw_val = float(p.read_text().strip())
+        val_c = raw_val / 1000.0 if raw_val > 200 else raw_val
+        if 0.0 < val_c < 130.0:
+            return val_c
+    except Exception:
+        return None
+    return None
+
+
+def _handle_cpu_temp(low: str) -> SystemCommandResult | None:
+    if not any(
+        k in low
+        for k in (
+            "temperatura da cpu",
+            "temperatura do processador",
+            "temperatura cpu",
+            "temperatura processador",
+            "ta esquentando",
+            "esta esquentando",
+        )
+    ):
+        return None
+
+    temps_c: list[float] = []
+
+    hwmon_root = Path("/sys/class/hwmon")
+    if hwmon_root.exists():
+        for hw in sorted(hwmon_root.glob("hwmon*")):
+            name_val = (hw / "name").read_text().strip().lower() if (hw / "name").exists() else ""
+            is_cpu_hw = any(w in name_val for w in ("coretemp", "k10temp", "zenpower", "cpu", "acpitz"))
+            for t_file in sorted(hw.glob("temp*_input")):
+                label_file = t_file.with_name(t_file.name.replace("_input", "_label"))
+                label_val = label_file.read_text().strip().lower() if label_file.exists() else ""
+                val = _read_temp_file(t_file)
+                if val is not None and (is_cpu_hw or any(w in label_val for w in ("package", "core", "tctl", "cpu"))):
+                    temps_c.append(val)
+
+    if not temps_c:
+        thermal_root = Path("/sys/class/thermal")
+        if thermal_root.exists():
+            for zone in sorted(thermal_root.glob("thermal_zone*")):
+                val = _read_temp_file(zone / "temp")
+                if val is not None:
+                    temps_c.append(val)
+
+    if temps_c:
+        avg_c = sum(temps_c) / len(temps_c)
+        max_c = max(temps_c)
+        status = "normal" if max_c < 75 else ("moderada" if max_c < 88 else "alta")
+        return SystemCommandResult(
+            True,
+            "cpu_temp",
+            f"Temperatura da CPU: média de {avg_c:.1f} graus e pico de {max_c:.1f} graus ({status}).",
+        )
+
+    if shutil.which("sensors"):
+        ok, out = _run_cmd(["sensors"])
+        if ok and out:
+            for line in out.splitlines():
+                m = re.search(r"([+-]?\d+(?:\.\d+)?)\s*°?C", line)
+                if m:
+                    return SystemCommandResult(True, "cpu_temp", f"Temperatura registrada nos sensores: {m.group(1)} graus.")
+
+    return SystemCommandResult(True, "cpu_temp", "Não encontrei sensor de temperatura da CPU disponível neste sistema.")
+
+
+def _handle_network_info(low: str) -> SystemCommandResult | None:
+    if not any(
+        k in low
+        for k in (
+            "qual o meu ip",
+            "qual meu ip",
+            "ip da rede",
+            "meu ip",
+            "endereco ip",
+            "como ta a rede",
+            "como esta a rede",
+            "status da rede",
+            "conexao de rede",
+        )
+    ):
+        return None
+
+    ip_addr = ""
+    iface = ""
+    if shutil.which("ip"):
+        ok, out = _run_cmd(["ip", "-4", "route", "get", "1.1.1.1"])
+        if ok and out:
+            m_dev = re.search(r"\bdev\s+(\S+)", out)
+            m_src = re.search(r"\bsrc\s+(\d+(?:\.\d+){3})", out)
+            if m_dev:
+                iface = m_dev.group(1)
+            if m_src:
+                ip_addr = m_src.group(1)
+
+    if not ip_addr and shutil.which("hostname"):
+        ok, out = _run_cmd(["hostname", "-I"])
+        if ok and out.strip():
+            ip_addr = out.strip().split()[0]
+
+    if ip_addr:
+        if iface:
+            return SystemCommandResult(True, "network_info", f"Seu IP local na interface {iface} é {ip_addr}.")
+        return SystemCommandResult(True, "network_info", f"Seu IP local é {ip_addr}.")
+    return SystemCommandResult(True, "network_info", "Não identifiquei um endereço IP ativo na rede local agora.")
+
+
+def _handle_battery_info(low: str) -> SystemCommandResult | None:
+    if not any(k in low for k in ("bateria", "nivel da bateria", "carga da bateria", "quanto tem de bateria")):
+        return None
+
+    supply_root = Path("/sys/class/power_supply")
+    if supply_root.exists():
+        bats = sorted(p for p in supply_root.glob("BAT*") if (p / "capacity").exists())
+        if bats:
+            bat = bats[0]
+            try:
+                pct = int((bat / "capacity").read_text().strip())
+                status_raw = (bat / "status").read_text().strip().lower() if (bat / "status").exists() else ""
+                status_pt = {
+                    "charging": "carregando",
+                    "discharging": "descarregando",
+                    "full": "carregada",
+                    "not charging": "sem carregar",
+                }.get(status_raw, status_raw or "disponível")
+                return SystemCommandResult(True, "battery_info", f"Bateria em {pct}% ({status_pt}).")
+            except Exception as exc:
+                return SystemCommandResult(True, "battery_info", f"Erro ao ler bateria: {exc}")
+
+    return SystemCommandResult(True, "battery_info", "Este computador não possui bateria detectada.")
+
+
+def _handle_open_folder(low: str) -> SystemCommandResult | None:
+    if not re.search(r"\b(?:abra|abrir|abre)\s+(?:a\s+)?(?:pasta|diretorio)\b", low):
+        return None
+
+    folder_aliases: dict[str, Path] = {
+        "downloads": Path.home() / "Downloads",
+        "download": Path.home() / "Downloads",
+        "documentos": Path.home() / "Documentos",
+        "documents": Path.home() / "Documents",
+        "area de trabalho": Path.home() / "Desktop",
+        "desktop": Path.home() / "Desktop",
+        "projeto": Path.home() / "IASayuri",
+        "sayuri": Path.home() / "IASayuri",
+        "ia sayuri": Path.home() / "IASayuri",
+        "iasayuri": Path.home() / "IASayuri",
+    }
+
+    chosen: Path | None = None
+    label = ""
+    for key, target_path in folder_aliases.items():
+        if re.search(rf"\b{re.escape(key)}\b", low):
+            if target_path.exists() and target_path.is_dir() and _is_within_allowed(target_path):
+                chosen = target_path
+                label = key
+                break
+
+    if not chosen:
+        return SystemCommandResult(
+            True,
+            "open_folder",
+            "Não encontrei essa pasta na lista permitida. Posso abrir Downloads, Documentos, Área de Trabalho ou o projeto.",
+        )
+
+    if shutil.which("xdg-open"):
+        try:
+            subprocess.Popen(["xdg-open", str(chosen)], start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return SystemCommandResult(True, "open_folder", f"Abri a pasta {label or chosen.name}.")
+        except Exception as exc:
+            return SystemCommandResult(True, "open_folder", f"Não consegui abrir a pasta {chosen.name}: {exc}")
+
+    return SystemCommandResult(True, "open_folder", "Comando xdg-open não está disponível neste ambiente.")
+
+
+def _handle_focus_window(low: str) -> SystemCommandResult | None:
+    m = re.search(
+        r"\b(?:foca|focar|foque|traz|trazer|muda|mudar|alterna|alternar)\s+(?:na\s+|no\s+|para\s+(?:o|a)?\s*)?([a-z0-9_.-]+(?:\s+[a-z0-9_.-]+)?)",
+        low,
+    )
+    if not m:
+        return None
+    target = re.sub(r"\s+(?:pra\s+frente|para\s+frente)$", "", m.group(1).strip()).strip()
+    if not target:
+        return None
+
+    win_aliases = {
+        "navegador": "chrome",
+        "google chrome": "chrome",
+        "vs code": "code",
+        "vscode": "code",
+        "visual studio code": "code",
+        "terminal": "terminal",
+    }
+    query = win_aliases.get(target, target)
+
+    if shutil.which("wmctrl"):
+        ok, _ = _run_cmd(["wmctrl", "-xa", query])
+        if ok:
+            return SystemCommandResult(True, "focus_window", f"Foquei em {target}.")
+        ok2, _ = _run_cmd(["wmctrl", "-a", query])
+        if ok2:
+            return SystemCommandResult(True, "focus_window", f"Foquei em {target}.")
+
+    if shutil.which("xdotool"):
+        ok, out = _run_cmd(["xdotool", "search", "--onlyvisible", "--name", query])
+        if ok and out.splitlines():
+            wid = out.splitlines()[0].strip()
+            ok_act, _ = _run_cmd(["xdotool", "windowactivate", wid])
+            if ok_act:
+                return SystemCommandResult(True, "focus_window", f"Foquei em {target}.")
+
+    return SystemCommandResult(True, "focus_window", f"Não consegui focar a janela de {target} agora.")
 
 
 def handle_system_command(text: str) -> SystemCommandResult:
@@ -350,7 +630,19 @@ def handle_system_command(text: str) -> SystemCommandResult:
     if b_res:
         return b_res
 
-    # 4. Status do sistema e processos
+    # 4. Temperatura CPU, IP/rede, bateria e status do sistema/processos
+    temp_res = _handle_cpu_temp(low)
+    if temp_res:
+        return temp_res
+
+    net_res = _handle_network_info(low)
+    if net_res:
+        return net_res
+
+    bat_res = _handle_battery_info(low)
+    if bat_res:
+        return bat_res
+
     st_res = _handle_system_status(low)
     if st_res:
         return st_res
@@ -374,9 +666,17 @@ def handle_system_command(text: str) -> SystemCommandResult:
             if ok:
                 return SystemCommandResult(True, "media", "Passei para a próxima faixa.")
 
-    # 6. Abrir aplicativo
-    if re.match(r"^(?:abra|abrir|abre)\s+", low_raw):
-        target = _extract_app_name(low_raw)
+    # 6. Focar janela ou abrir pasta permitida / aplicativo
+    foc_res = _handle_focus_window(low)
+    if foc_res:
+        return foc_res
+
+    fld_res = _handle_open_folder(low)
+    if fld_res:
+        return fld_res
+
+    if re.match(r"^(?:abra|abrir|abre)\s+", low):
+        target = _extract_app_name(low)
         app_aliases = {
             "vs code": "code",
             "vscode": "code",
@@ -395,8 +695,8 @@ def handle_system_command(text: str) -> SystemCommandResult:
                 return SystemCommandResult(True, "open_app", f"Não consegui abrir {target}: {exc}")
 
     # 7. Fechar aplicativo
-    if re.match(r"^(?:feche|fechar|fecha|encerre|encerrar)\s+", low_raw):
-        target = _extract_app_name(low_raw)
+    if re.match(r"^(?:feche|fechar|fecha|encerre|encerrar)\s+", low):
+        target = _extract_app_name(low)
         proc_map = {
             "vs code": "code",
             "vscode": "code",
