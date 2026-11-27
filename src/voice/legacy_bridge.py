@@ -42,6 +42,150 @@ class LegacyVoiceAdapter:
         else:
             self.input_device = None
 
+    
+
+    def apply_mic_patch(self) -> Any:
+        for attr in ("apply_patch", "patch_mic"):
+            fn = getattr(getattr(self, "patch_mic_mod", None), attr, None)
+            if callable(fn):
+                return fn()
+        return None
+
+    def listen_once(self, phrase_time_limit: float = 15.0) -> str:
+        try:
+            import io
+            import wave
+            import numpy as np
+            import sounddevice as sd
+            import speech_recognition as sr
+        except ImportError:
+            return ""
+
+        seconds = float(phrase_time_limit or self.capture_seconds or 4.5)
+        frames = max(1, int(seconds * self.sample_rate))
+        try:
+            rec = sd.rec(
+                frames,
+                samplerate=self.sample_rate,
+                channels=1,
+                dtype="int16",
+                device=self.input_device,
+            )
+            sd.wait()
+        except Exception:
+            return ""
+
+        arr = np.asarray(rec, dtype=np.int16).reshape(-1)
+        if arr.size == 0:
+            return ""
+
+        buf = io.BytesIO()
+        with wave.open(buf, "wb") as wf:
+            wf.setnchannels(1)
+            wf.setsampwidth(2)
+            wf.setframerate(self.sample_rate)
+            wf.writeframes(arr.tobytes())
+        buf.seek(0)
+
+        recognizer = sr.Recognizer()
+        recognizer.pause_threshold = 2.0
+        recognizer.non_speaking_duration = 1.2
+        try:
+            with sr.AudioFile(buf) as source:
+                audio_data = recognizer.record(source)
+            return str(recognizer.recognize_google(audio_data, language="pt-BR")).strip()
+        except Exception:
+            return ""
+
+    def stop_audio(self) -> None:
+        try:
+            import sounddevice as sd
+            sd.stop()
+        except Exception:
+            pass
+        try:
+            import pygame
+            if pygame.mixer.get_init():
+                pygame.mixer.music.stop()
+                pygame.mixer.stop()
+        except Exception:
+            pass
+
+    async def _synth_edge_mp3(self, text: str, mp3_path: str) -> None:
+        import edge_tts
+
+        voice = os.getenv("SAYURI_EDGE_VOICE", "pt-BR-FranciscaNeural")
+        communicator = edge_tts.Communicate(
+            text=text,
+            voice=voice,
+            pitch="+25Hz",
+            rate="-5%",
+            volume="+20%",
+        )
+        await communicator.save(mp3_path)
+
+    def speak(self, text: str, stop_event: threading.Event | None = None) -> bool:
+        clean = (text or "").strip()
+        if not clean:
+            return False
+        try:
+            import pygame
+        except ImportError:
+            return False
+
+        tmp_fd, mp3_path = tempfile.mkstemp(suffix=".mp3")
+        os.close(tmp_fd)
+        try:
+            asyncio.run(self._synth_edge_mp3(clean, mp3_path))
+            if not pygame.mixer.get_init():
+                pygame.mixer.init()
+            pygame.mixer.music.set_volume(1.0)
+            pygame.mixer.music.load(mp3_path)
+            pygame.mixer.music.play()
+            while pygame.mixer.music.get_busy():
+                if stop_event is not None and stop_event.is_set():
+                    pygame.mixer.music.stop()
+                    break
+                pygame.time.wait(50)
+            return True
+        except Exception as exc:
+            print(f"[TTS aviso]: {exc}")
+            return False
+        finally:
+            try:
+                if pygame.mixer.get_init():
+                    pygame.mixer.music.unload()
+            except Exception:
+                pass
+            try:
+                if os.path.exists(mp3_path):
+                    os.remove(mp3_path)
+            except Exception:
+                pass
+def _tune_pause_tolerance_bridge(target, pause_sec: float = 2.0) -> None:
+    if target is None:
+        return
+    seen = set()
+    stack = [target]
+    while stack:
+        cur = stack.pop()
+        if cur is None or id(cur) in seen:
+            continue
+        seen.add(id(cur))
+        for attr in ("pause_threshold", "non_speaking_duration"):
+            if hasattr(cur, attr):
+                try:
+                    cur_val = getattr(cur, attr)
+                    if isinstance(cur_val, (int, float)) and float(cur_val) < pause_sec:
+                        setattr(cur, attr, pause_sec)
+                except Exception:
+                    pass
+        for sub in ("recognizer", "r", "_recognizer", "listener"):
+            nxt = getattr(cur, sub, None)
+            if nxt is not None and id(nxt) not in seen:
+                stack.append(nxt)
+
+
     def apply_mic_patch(self) -> Any:
         for attr in ("apply_patch", "patch_mic"):
             fn = getattr(self.patch_mic_mod, attr, None)
@@ -113,9 +257,9 @@ class LegacyVoiceAdapter:
         communicator = edge_tts.Communicate(
             text=text,
             voice=voice,
-            pitch="+34Hz",
-            rate="-23%",
-            volume="-35%",
+            pitch="+25Hz",
+            rate="-5%",
+            volume="+20%",
         )
         await communicator.save(mp3_path)
 
@@ -135,6 +279,7 @@ class LegacyVoiceAdapter:
             asyncio.run(self._synth_edge_mp3(clean, mp3_path))
             if not pygame.mixer.get_init():
                 pygame.mixer.init()
+            pygame.mixer.music.set_volume(1.0)
             pygame.mixer.music.load(mp3_path)
             pygame.mixer.music.play()
             while pygame.mixer.music.get_busy():
