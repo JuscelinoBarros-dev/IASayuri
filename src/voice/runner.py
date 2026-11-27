@@ -1,155 +1,224 @@
-import select
-import sys
-import threading
+from __future__ import annotations
+
+import shutil
+import subprocess
+from dataclasses import dataclass
 from pathlib import Path
+from typing import Callable
 
-from src.animation.gui_bridge import Gui2DBridge
-from src.animation.state_bridge import AnimationStateBridge
-from src.ros2.sayuri_bus import LocalTopicBus
-from src.router.clients import GoogleApiClient, LocalQwenClient, RoutedExecutor
-from src.router.hybrid_router import HybridModelRouter, RouterConfig
-from src.router.memory_loader import load_identity_sections, load_recent_history_tail
-from src.voice.legacy_bridge import LegacyVoiceAdapter
-from src.voice.voice_session import VoiceSessionController
-
-
-def _load_env_if_present(root: Path) -> None:
-    import os
-    for env_path in (Path.home() / ".env", root / ".env"):
-        if env_path.exists():
-            for raw in env_path.read_text(encoding="utf-8").splitlines():
-                line = raw.strip()
-                if not line or line.startswith("#") or "=" not in line:
-                    continue
-                k, v = line.split("=", 1)
-                os.environ.setdefault(k.strip(), v.strip().strip('"').strip("'"))
+from src.router.hybrid_engine import (
+    HybridSayuriEngine,
+    ModeType,
+    TurnResult,
+    parse_mode_switch_command,
+)
+from src.tools.system_control import handle_system_command
+from src.tools.voice_alarm import VoiceAlarmManager
+from src.tools.web_search import compact_web_summary, extract_web_search_query
 
 
-class SayuriRuntime:
-    def __init__(self, project_root: Path | None = None, legacy_dir: Path | None = None) -> None:
-        self.project_root = project_root or Path(__file__).resolve().parents[2]
-        _load_env_if_present(self.project_root)
-        self.legacy_dir = legacy_dir or (Path.home() / "Desktop" / "sayuri new")
+_CONFIRM_WORDS = {"confirmar", "confirma", "pode esvaziar", "sim", "com certeza", "manda ver"}
+_CANCEL_WORDS = {"cancelar", "cancela", "nao", "não", "deixa pra la", "deixa pra lá"}
 
-        config_path = self.project_root / "config" / "router_limits.json"
-        self.config = RouterConfig.from_json(config_path) if config_path.exists() else RouterConfig()
-        self.router = HybridModelRouter(self.config)
-        self.executor = RoutedExecutor(
-            local_client=LocalQwenClient(),
-            google_client=GoogleApiClient(),
+
+@dataclass
+class VoiceTurnOutput:
+    text_to_speak: str
+    emocao: str
+    mode_used: ModeType
+    model_used: str
+    mode_switched: bool = False
+    web_used: bool = False
+    system_action: str | None = None
+    requires_confirmation: bool = False
+    fallback_used: bool = False
+
+
+class SayuriVoiceRunner:
+    def __init__(
+        self,
+        engine: HybridSayuriEngine | None = None,
+        memory_path: Path | None = None,
+        speak_fn: Callable[[str, str], None] | None = None,
+    ) -> None:
+        self.engine = engine or HybridSayuriEngine(
+            initial_mode="aberto",
+            memory_path=memory_path,
+        )
+        self._speak_fn = speak_fn
+        self.alarm_manager = VoiceAlarmManager(speak_fn=speak_fn)
+        self._pending_action: str | None = None
+
+    @property
+    def speak_fn(self) -> Callable[[str, str], None] | None:
+        return self._speak_fn
+
+    @speak_fn.setter
+    def speak_fn(self, fn: Callable[[str, str], None] | None) -> None:
+        self._speak_fn = fn
+        if hasattr(self, "alarm_manager"):
+            self.alarm_manager.set_speak_fn(fn)
+
+    def _model_label(self) -> str:
+        return self.engine.local_model if self.engine.mode == "local" else "genai"
+
+    def _emit_local_reply(
+        self,
+        msg: str,
+        emocao: str = "determinada",
+        system_action: str | None = None,
+        requires_confirmation: bool = False,
+    ) -> VoiceTurnOutput:
+        if self._speak_fn:
+            self._speak_fn(msg, emocao)
+        return VoiceTurnOutput(
+            text_to_speak=msg,
+            emocao=emocao,
+            mode_used=self.engine.mode,
+            model_used=self._model_label(),
+            system_action=system_action,
+            requires_confirmation=requires_confirmation,
         )
 
-        self.bus = LocalTopicBus()
-        self.anim_bridge = AnimationStateBridge()
-        self.gui_bridge = Gui2DBridge(self.legacy_dir)
-        self.voice_adapter = LegacyVoiceAdapter(self.legacy_dir)
-        self.voice_adapter.apply_mic_patch()
+    def _resolve_pending_action(self, clean: str) -> VoiceTurnOutput | None:
+        if not self._pending_action:
+            return None
+        low = clean.strip().lower()
+        if low in _CANCEL_WORDS:
+            self._pending_action = None
+            return self._emit_local_reply("Operação cancelada.", "determinada", "trash_cancel")
+        if low in _CONFIRM_WORDS or low.startswith(("confirmar", "confirma", "sim")):
+            action = self._pending_action
+            self._pending_action = None
+            if action == "empty_trash":
+                if shutil.which("gio"):
+                    proc = subprocess.run(
+                        ["gio", "trash", "--empty"],
+                        capture_output=True,
+                        text=True,
+                        timeout=15.0,
+                        check=False,
+                    )
+                    if proc.returncode == 0:
+                        return self._emit_local_reply("Lixeira esvaziada.", "determinada", "trash_empty")
+                    err = (proc.stderr or proc.stdout or "").strip()
+                    return self._emit_local_reply(f"Não consegui esvaziar a lixeira: {err}", "determinada", "trash_error")
+                return self._emit_local_reply("Utilitário gio não encontrado para esvaziar a lixeira.", "determinada", "trash_error")
+            return self._emit_local_reply("Ação pendente concluída.", "determinada", "confirm_done")
+        return None
 
-        self.session = VoiceSessionController(
-            on_state_change=self._on_state_change,
-            on_user_utterance=self._ask_hybrid_model,
-            on_speak_chunk=self._on_speak_chunk,
+    def handle_utterance(self, utterance: str) -> VoiceTurnOutput:
+        clean = (utterance or "").strip()
+        if not clean:
+            return VoiceTurnOutput(
+                text_to_speak="Estou ouvindo.",
+                emocao="neutra",
+                mode_used=self.engine.mode,
+                model_used=self._model_label(),
+            )
+
+        pending_out = self._resolve_pending_action(clean)
+        if pending_out is not None:
+            return pending_out
+
+        requested_mode = parse_mode_switch_command(clean)
+        if requested_mode and requested_mode != self.engine.mode:
+            self.engine.set_mode(requested_mode)
+            msg = (
+                "Certo, mudei para o modo local com a minha base aqui na máquina."
+                if requested_mode == "local"
+                else "Certo, mudei para o modo aberto."
+            )
+            if self._speak_fn:
+                self._speak_fn(msg, "determinada")
+            return VoiceTurnOutput(
+                text_to_speak=msg,
+                emocao="determinada",
+                mode_used=self.engine.mode,
+                model_used=self._model_label(),
+                mode_switched=True,
+            )
+
+        alarm_reply = self.alarm_manager.handle_transcript(clean)
+        if alarm_reply:
+            return self._emit_local_reply(alarm_reply, "determinada", "voice_alarm")
+
+        sys_res = handle_system_command(clean)
+        if sys_res.handled:
+            if sys_res.requires_confirmation and sys_res.pending_action:
+                self._pending_action = sys_res.pending_action
+            emo = "manhosa" if sys_res.requires_confirmation else "determinada"
+            return self._emit_local_reply(
+                sys_res.message,
+                emo,
+                system_action=sys_res.kind,
+                requires_confirmation=sys_res.requires_confirmation,
+            )
+
+        web_query = extract_web_search_query(clean)
+        web_snippet = compact_web_summary(web_query, max_chars=200) if web_query else None
+
+        turn: TurnResult = self.engine.generate(clean, web_snippet=web_snippet)
+        if self._speak_fn:
+            self._speak_fn(turn.resposta, turn.emocao)
+
+        return VoiceTurnOutput(
+            text_to_speak=turn.resposta,
+            emocao=turn.emocao,
+            mode_used=turn.mode_used,
+            model_used=turn.model_used,
+            mode_switched=False,
+            web_used=bool(web_snippet),
+            fallback_used=turn.fallback_used,
         )
 
-    def _on_state_change(self, new_state: str) -> None:
-        avatar_state = self.anim_bridge.apply_voice_state(new_state, vscode_context="coding")
-        self.gui_bridge.push_state(avatar_state)
-        self.bus.publish("sayuri/state", {
-            "voice_state": new_state,
-            "emotion": avatar_state.emotion,
-            "activity": avatar_state.activity,
-            "vscode_context": avatar_state.vscode_context,
-        })
 
-    def _on_speak_chunk(self, chunk: str) -> None:
-        self.bus.publish("sayuri/speech_chunk", chunk)
+class SayuriRuntime(SayuriVoiceRunner):
+    """Alias de compatibilidade esperado por src/voice/loop.py e scripts/run_sayuri_voice.py."""
 
-    def _parse_backend_prefix(self, text: str) -> tuple[str | None, str]:
-        lowered = text.lstrip().lower()
-        for prefix, backend in (
-            ("gemini:", "google_api"),
-            ("google:", "google_api"),
-            ("local:", "local_qwen34"),
-            ("qwen:", "local_qwen34"),
-        ):
-            if lowered.startswith(prefix):
-                return backend, text.lstrip()[len(prefix):].strip()
-        return None, text
+    def __init__(self, project_root: Path | None = None, *args, **kwargs) -> None:
+        self.project_root = project_root
+        if "memory_path" not in kwargs and project_root is not None:
+            kwargs["memory_path"] = Path(project_root) / "memory" / "sayuri_memory.json"
+        super().__init__(*args, **kwargs)
 
-    def _build_context(self) -> str:
-        identity_path = self.project_root / "identidade_sayuri.txt"
-        if not identity_path.exists():
-            identity_path = self.legacy_dir / "identidade_sayuri.txt"
+    @property
+    def mode(self):
+        return self.engine.mode
 
-        history_path = self.project_root / "historico_sayuri.txt"
-        if not history_path.exists():
-            history_path = self.legacy_dir / "historico_sayuri.txt"
+    def set_mode(self, mode):
+        return self.engine.set_mode(mode)
 
-        identity = load_identity_sections(identity_path, max_chars=2500)
-        history_tail = load_recent_history_tail(history_path, max_chars=2000)
-        return f"[IDENTIDADE S1/S2]\n{identity}\n\n[HISTORICO RECENTE S3]\n{history_tail}".strip()
-
-    def _ask_hybrid_model(self, prompt_with_guard: str) -> str:
-        forced_backend, clean_prompt = self._parse_backend_prefix(prompt_with_guard)
-        context = self._build_context()
-        request_payload = self.router.build_request(
-            prompt=clean_prompt,
-            context=context,
-            force_backend=forced_backend,
-        )
-        self.bus.publish("sayuri/route_selected", request_payload["backend"])
-        return self.executor.execute(request_payload)
+    def handle_text(self, text: str) -> VoiceTurnOutput:
+        return self.handle_utterance(text)
 
 
-    def barge_in(self) -> None:
-        self.voice_adapter.stop_audio()
-        self.session.barge_in()
+def _sayuri_runtime_process_turn(self, text: str, *args, **kwargs):
+    out = self.handle_utterance(text)
+    if not hasattr(out, "resposta"):
+        setattr(out, "resposta", out.text_to_speak)
+    if not hasattr(out, "text"):
+        setattr(out, "text", out.text_to_speak)
+    return out
 
-    def _speak_with_barge_in(self, reply: str) -> None:
-        stop_ev = self.session._stop_speaking
-        stop_ev.clear()
-        self.session.set_state("speaking")
-        done_ev = threading.Event()
 
-        def _play() -> None:
-            try:
-                try:
-                    self.voice_adapter.speak(reply, stop_event=stop_ev)
-                except TypeError:
-                    self.voice_adapter.speak(reply)
-            finally:
-                done_ev.set()
+SayuriRuntime.process_turn = _sayuri_runtime_process_turn
 
-        t_play = threading.Thread(target=_play, daemon=True)
-        t_play.start()
 
-        stop_cmds = {"!stop", "!barge", "parar", "cala a boca", "interromper"}
-        while not done_ev.is_set():
-            if stop_ev.is_set():
-                self.barge_in()
-                break
-            try:
-                if sys.stdin is not None and not sys.stdin.closed:
-                    ready, _, _ = select.select([sys.stdin], [], [], 0.05)
-                    if ready:
-                        line = sys.stdin.readline()
-                        cmd = (line or "").strip().lower()
-                        if cmd in stop_cmds:
-                            print("\n[Interrompido por !stop]", flush=True)
-                            self.barge_in()
-                            break
-                        if cmd in {"!quit", "!exit", "sair"}:
-                            self.barge_in()
-                            break
-            except Exception:
-                pass
-            done_ev.wait(0.05)
+class _SayuriSessionShim:
+    def __init__(self) -> None:
+        self.state = "idle"
 
-        t_play.join(timeout=0.5)
-        self.session.set_state("listening")
+    def set_state(self, state: str, *args, **kwargs) -> None:
+        self.state = state
 
-    def process_turn(self, transcript: str) -> str:
-        reply = self.session.handle_voice_input(transcript)
-        if reply:
-            self._speak_with_barge_in(reply)
-        return reply
+
+def _ensure_runtime_session(self) -> _SayuriSessionShim:
+    sess = self.__dict__.get("session")
+    if sess is None:
+        sess = _SayuriSessionShim()
+        self.__dict__["session"] = sess
+    return sess
+
+
+SayuriRuntime.session = property(_ensure_runtime_session)

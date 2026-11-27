@@ -118,9 +118,9 @@ class LegacyVoiceAdapter:
         communicator = edge_tts.Communicate(
             text=text,
             voice=voice,
-            pitch="+25Hz",
-            rate="-5%",
-            volume="+20%",
+            pitch=os.getenv("SAYURI_EDGE_PITCH", "+34Hz"),
+            rate=os.getenv("SAYURI_EDGE_RATE", "-23%"),
+            volume=os.getenv("SAYURI_EDGE_VOLUME", "-35%"),
         )
         await communicator.save(mp3_path)
 
@@ -257,9 +257,9 @@ def _tune_pause_tolerance_bridge(target, pause_sec: float = 2.0) -> None:
         communicator = edge_tts.Communicate(
             text=text,
             voice=voice,
-            pitch="+25Hz",
-            rate="-5%",
-            volume="+20%",
+            pitch=os.getenv("SAYURI_EDGE_PITCH", "+34Hz"),
+            rate=os.getenv("SAYURI_EDGE_RATE", "-23%"),
+            volume=os.getenv("SAYURI_EDGE_VOLUME", "-35%"),
         )
         await communicator.save(mp3_path)
 

@@ -21,3 +21,9 @@ Path
 str
 tuple[str]
 genai.Client
+
+# Segredos locais, memória e backups temporários
+.env
+.env.*
+memory/
+*.bak*
