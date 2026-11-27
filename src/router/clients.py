@@ -58,11 +58,12 @@ class GoogleApiClient:
 
     def generate(self, request_payload: dict[str, object]) -> str:
         effective_key = (os.getenv("GEMINI_API_KEY") or self.api_key or "").strip()
+        effective_model = (os.getenv("SAYURI_GEMINI_MODEL") or self.model or "gemini-3.5-flash-lite").strip()
         if not effective_key:
             raise RuntimeError("GEMINI_API_KEY not set in environment.")
         url = (
             f"https://generativelanguage.googleapis.com/v1beta/models/"
-            f"{self.model}:generateContent?key={effective_key}"
+            f"{effective_model}:generateContent?key={effective_key}"
         )
         combined_text = (
             f"{request_payload.get('context', '')}\n\n"
@@ -104,8 +105,30 @@ class RoutedExecutor:
             return self.google_client.generate(request_payload)
         try:
             return self.local_client.generate(request_payload)
-        except (urllib.error.URLError, OSError, RuntimeError) as exc:
-            if getattr(self.google_client, "api_key", "") or os.environ.get("GEMINI_API_KEY", "").strip():
-                return self.google_client.generate(request_payload)
+        except (urllib.error.URLError, OSError, RuntimeError, ValueError) as exc:
+            if not os.getenv("GEMINI_API_KEY"):
+                env_files = [
+                    os.path.join(os.getcwd(), ".env"),
+                    os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".env")),
+                ]
+                for candidate in env_files:
+                    if os.path.isfile(candidate):
+                        with open(candidate, "r", encoding="utf-8") as _fh:
+                            for raw in _fh.read().splitlines():
+                                s = raw.strip()
+                                if not s or s.startswith("#") or "=" not in s:
+                                    continue
+                                k, v = s.split("=", 1)
+                                os.environ.setdefault(k.strip(), v.strip().strip('"').strip("'"))
+                        break
+            gemini_key = (
+                os.getenv("GEMINI_API_KEY")
+                or getattr(self.google_client, "api_key", "")
+                or ""
+            ).strip()
+            if gemini_key:
+                try:
+                    return self.google_client.generate(request_payload)
+                except Exception as g_exc:
+                    return f"[Local indisponivel ({exc}) e falha no Gemini ({g_exc}).]"
             return f"[Modelo local indisponivel ({exc}). Suba o Qwen 3.4 local ou use !gemini <msg>.]"
-

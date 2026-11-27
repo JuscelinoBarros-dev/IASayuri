@@ -1,3 +1,6 @@
+import select
+import sys
+import threading
 from pathlib import Path
 
 from src.animation.gui_bridge import Gui2DBridge
@@ -10,9 +13,22 @@ from src.voice.legacy_bridge import LegacyVoiceAdapter
 from src.voice.voice_session import VoiceSessionController
 
 
+def _load_env_if_present(root: Path) -> None:
+    import os
+    for env_path in (Path.home() / ".env", root / ".env"):
+        if env_path.exists():
+            for raw in env_path.read_text(encoding="utf-8").splitlines():
+                line = raw.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                k, v = line.split("=", 1)
+                os.environ.setdefault(k.strip(), v.strip().strip('"').strip("'"))
+
+
 class SayuriRuntime:
     def __init__(self, project_root: Path | None = None, legacy_dir: Path | None = None) -> None:
         self.project_root = project_root or Path(__file__).resolve().parents[2]
+        _load_env_if_present(self.project_root)
         self.legacy_dir = legacy_dir or (Path.home() / "Desktop" / "sayuri new")
 
         config_path = self.project_root / "config" / "router_limits.json"
@@ -89,8 +105,51 @@ class SayuriRuntime:
         self.voice_adapter.stop_audio()
         self.session.barge_in()
 
+    def _speak_with_barge_in(self, reply: str) -> None:
+        stop_ev = self.session._stop_speaking
+        stop_ev.clear()
+        self.session.set_state("speaking")
+        done_ev = threading.Event()
+
+        def _play() -> None:
+            try:
+                try:
+                    self.voice_adapter.speak(reply, stop_event=stop_ev)
+                except TypeError:
+                    self.voice_adapter.speak(reply)
+            finally:
+                done_ev.set()
+
+        t_play = threading.Thread(target=_play, daemon=True)
+        t_play.start()
+
+        stop_cmds = {"!stop", "!barge", "parar", "cala a boca", "interromper"}
+        while not done_ev.is_set():
+            if stop_ev.is_set():
+                self.barge_in()
+                break
+            try:
+                if sys.stdin is not None and not sys.stdin.closed:
+                    ready, _, _ = select.select([sys.stdin], [], [], 0.05)
+                    if ready:
+                        line = sys.stdin.readline()
+                        cmd = (line or "").strip().lower()
+                        if cmd in stop_cmds:
+                            print("\n[Interrompido por !stop]", flush=True)
+                            self.barge_in()
+                            break
+                        if cmd in {"!quit", "!exit", "sair"}:
+                            self.barge_in()
+                            break
+            except Exception:
+                pass
+            done_ev.wait(0.05)
+
+        t_play.join(timeout=0.5)
+        self.session.set_state("listening")
+
     def process_turn(self, transcript: str) -> str:
         reply = self.session.handle_voice_input(transcript)
         if reply:
-            self.voice_adapter.speak(reply)
+            self._speak_with_barge_in(reply)
         return reply

@@ -82,7 +82,11 @@ def main() -> None:
     runtime.process_turn = logged_process  # type: ignore[method-assign]
 
     loop = ContinuousVoiceLoop(runtime=runtime, listen_fn=hybrid_listen)
-    loop.run_forever()
+    try:
+        loop.run_forever()
+    except KeyboardInterrupt:
+        print("\n[SayuriV3 encerrada pelo usuario.]", flush=True)
+        os._exit(0)
 
 
 if __name__ == "__main__":

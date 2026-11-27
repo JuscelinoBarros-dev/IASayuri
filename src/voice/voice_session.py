@@ -23,8 +23,18 @@ class VoiceSessionController:
         if self.on_state_change:
             self.on_state_change(new_state)
 
+    def _stop_playback(self) -> None:
+        try:
+            import pygame
+            if pygame.mixer.get_init():
+                pygame.mixer.music.stop()
+                pygame.mixer.stop()
+        except Exception:
+            pass
+
     def barge_in(self) -> None:
         self._stop_speaking.set()
+        self._stop_playback()
         self.set_state("barge_in")
 
     def speak_concise(self, reply_text: str, chunk_delay: float = 0.05) -> None:

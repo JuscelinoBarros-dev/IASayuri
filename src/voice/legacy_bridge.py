@@ -1,3 +1,4 @@
+import threading
 import asyncio
 import importlib.util
 import io
@@ -58,6 +59,7 @@ class LegacyVoiceAdapter:
             import pygame
             if pygame.mixer.get_init():
                 pygame.mixer.music.stop()
+                pygame.mixer.stop()
         except Exception:
             pass
 
@@ -117,7 +119,7 @@ class LegacyVoiceAdapter:
         )
         await communicator.save(mp3_path)
 
-    def speak(self, text: str) -> bool:
+    def speak(self, text: str, stop_event: threading.Event | None = None) -> bool:
         clean = (text or "").strip()
         if not clean:
             return False
@@ -136,9 +138,13 @@ class LegacyVoiceAdapter:
             pygame.mixer.music.load(mp3_path)
             pygame.mixer.music.play()
             while pygame.mixer.music.get_busy():
-                pygame.time.wait(80)
+                if stop_event is not None and stop_event.is_set():
+                    pygame.mixer.music.stop()
+                    break
+                pygame.time.wait(50)
             return True
-        except Exception:
+        except Exception as exc:
+            print(f"[TTS aviso]: {exc}")
             return False
         finally:
             try:
