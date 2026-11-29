@@ -6,6 +6,7 @@ import mimetypes
 import shutil
 import subprocess
 import tempfile
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -14,36 +15,79 @@ from src.voice.runner import SayuriRuntime
 from src.voice.wake_word import is_voice_command_decisive, strip_wake_word
 
 
-def _synthesize_speech_wav(text: str, out_wav: Path) -> bool:
-    """Tenta gerar um WAV curto com ferramentas locais disponíveis (espeak/pico2wave)."""
+import re
+
+_TS_PREFIX_RE = re.compile(
+    r"^(?:\[\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}\]\s*)?"
+    r"(?:Sayuri\s*(?:\([^)]*\))?\s*:\s*)+",
+    flags=re.IGNORECASE,
+)
+
+
+def _clean_text_for_speech(raw: str) -> str:
+    """Extrai apenas a fala da Sayuri (sem mensagem do usuário, timestamp ou emojis)."""
+    txt = (raw or "").strip()
+    if not txt:
+        return ""
+    # Se houver marcador 'Sayuri (...):', pega o que vem depois dele
+    m = re.search(r"Sayuri\s*(?:\([^)]*\))?\s*:\s*(.+)$", txt, flags=re.IGNORECASE | re.DOTALL)
+    if m:
+        txt = m.group(1).strip()
+    else:
+        txt = _TS_PREFIX_RE.sub("", txt).strip()
+    # Remove linhas soltas que pareçam eco da fala do usuário
+    lines = [
+        ln.strip()
+        for ln in txt.splitlines()
+        if ln.strip() and not re.match(r"^(?:Juscelino|Usuário|User)\s*:", ln.strip(), flags=re.IGNORECASE)
+    ]
+    txt = " ".join(lines)
+    txt = re.sub(
+        r"[^\w\sÀ-ÿ.,!?;:()\-—/'’“”]",
+        " ",
+        txt,
+        flags=re.UNICODE,
+    )
+    txt = re.sub(r"\s+", " ", txt).strip()
+    return txt
+
+def _synthesize_speech_media(text: str, out_mp3: Path) -> tuple[bool, str]:
+    """Gera áudio MP3 via edge-tts (FranciscaNeural) para o player do painel."""
     clean = (text or "").strip()
     if not clean:
-        return False
-    if shutil.which("pico2wave"):
-        res = subprocess.run(
-            ["pico2wave", "-l=pt-BR", f"-w={out_wav}", clean],
-            capture_output=True,
-            text=True,
-            timeout=15,
-        )
-        return res.returncode == 0 and out_wav.exists()
-    if shutil.which("espeak-ng"):
-        res = subprocess.run(
-            ["espeak-ng", "-v", "pt-br", "-w", str(out_wav), clean],
-            capture_output=True,
-            text=True,
-            timeout=15,
-        )
-        return res.returncode == 0 and out_wav.exists()
-    if shutil.which("espeak"):
-        res = subprocess.run(
-            ["espeak", "-v", "pt-br", "-w", str(out_wav), clean],
-            capture_output=True,
-            text=True,
-            timeout=15,
-        )
-        return res.returncode == 0 and out_wav.exists()
-    return False
+        return False, ""
+    edge_bin = shutil.which("edge-tts") or "/home/juscelino-barros/IASayuri/.venv/bin/edge-tts"
+    if edge_bin and Path(edge_bin).exists():
+        try:
+            import os
+            res = subprocess.run(
+                [
+                    edge_bin,
+                    "--voice",
+                    os.getenv("SAYURI_EDGE_VOICE", "pt-BR-FranciscaNeural"),
+                    f"--pitch={os.getenv('SAYURI_EDGE_PITCH', '+34Hz')}",
+                    f"--rate={os.getenv('SAYURI_EDGE_RATE', '-23%')}",
+                    f"--volume={os.getenv('SAYURI_EDGE_VOLUME', '+0%')}",
+                    "--text",
+                    clean,
+                    "--write-media",
+                    str(out_mp3),
+                ],
+                capture_output=True,
+                text=True,
+                timeout=25,
+            )
+            if res.returncode == 0 and out_mp3.exists() and out_mp3.stat().st_size > 0:
+                return True, "audio/mpeg"
+            print(
+                f"[SayuriV3 Panel TTS aviso] rc={res.returncode} stderr={(res.stderr or '').strip()}",
+                flush=True,
+            )
+        except Exception as exc:
+            print(f"[SayuriV3 Panel TTS erro] {exc}", flush=True)
+    else:
+        print(f"[SayuriV3 Panel TTS aviso] edge-tts não encontrado em {edge_bin}", flush=True)
+    return False, ""
 
 
 HTML_TEMPLATE = """<!doctype html>
@@ -178,7 +222,7 @@ HTML_TEMPLATE = """<!doctype html>
       border: 1px solid var(--border);
     }
     .msg audio {
-      display: block;
+      display: none;
       margin-top: 8px;
       max-width: 100%;
       height: 32px;
@@ -224,8 +268,8 @@ HTML_TEMPLATE = """<!doctype html>
       <div class="row">
         <label for="modeSelect" class="meta">Modo:</label>
         <select id="modeSelect">
+          <option value="aberto" selected>aberto (GenAI)</option>
           <option value="local">local (Qwen3 8B)</option>
-          <option value="aberto">aberto (GenAI)</option>
         </select>
         <label class="row meta" style="cursor:pointer;">
           <input type="checkbox" id="autoAudio" checked /> Áudio na resposta
@@ -263,6 +307,7 @@ HTML_TEMPLATE = """<!doctype html>
     const animSelect = document.getElementById("animSelect");
     const animTitle = document.getElementById("animTitle");
     const modeSelect = document.getElementById("modeSelect");
+      if (modeSelect && !modeSelect.value) modeSelect.value = "aberto";
     const statusLine = document.getElementById("statusLine");
     const messagesEl = document.getElementById("messages");
     const fileInput = document.getElementById("fileInput");
@@ -329,7 +374,40 @@ HTML_TEMPLATE = """<!doctype html>
       statusLine.textContent = `Modo: ${mode} · Emoção: ${currentEmotion} · ${vTag}`;
     }
 
+    function canonicalVisualText(text) {
+      return (text || "")
+        .toLowerCase()
+        .replace(/^\s*sayuri\s*[,:\-–—]*\s*/i, "")
+        .replace(/[.!?;:…]+$/g, "")
+        .replace(/\s+/g, " ")
+        .trim();
+    }
+
     function addMsg(role, text, meta = "", imageDataUrls = [], audioDataUrl = "") {
+      const canon = canonicalVisualText(text);
+      if (canon && (!imageDataUrls || imageDataUrls.length === 0)) {
+        const existingMsgs = messagesEl.querySelectorAll(`.msg.${role}`);
+        for (let i = existingMsgs.length - 1; i >= Math.max(0, existingMsgs.length - 6); i--) {
+          const prevDiv = existingMsgs[i];
+          const metaEl = prevDiv.querySelector(".meta");
+          const prevText = (prevDiv.childNodes[0] && prevDiv.childNodes[0].nodeType === Node.TEXT_NODE)
+            ? prevDiv.childNodes[0].textContent
+            : prevDiv.textContent.replace(metaEl ? metaEl.textContent : "", "");
+          if (canonicalVisualText(prevText) === canon) {
+            if (audioDataUrl && autoAudio && autoAudio.checked) {
+              const dupAud = document.createElement("audio");
+              dupAud.preload = "auto";
+              dupAud.autoplay = true;
+              dupAud.style.display = "none";
+              dupAud.src = audioDataUrl;
+              document.body.appendChild(dupAud);
+              dupAud.play().catch(() => {});
+              dupAud.addEventListener("ended", () => dupAud.remove(), { once: true });
+            }
+            return;
+          }
+        }
+      }
       const div = document.createElement("div");
       div.className = `msg ${role}`;
       div.textContent = text;
@@ -340,12 +418,115 @@ HTML_TEMPLATE = """<!doctype html>
         img.alt = "Imagem anexada";
         div.appendChild(img);
       }
-      if (audioDataUrl) {
-        const aud = document.createElement("audio");
-        aud.controls = true;
-        aud.src = audioDataUrl;
-        if (autoAudio.checked) aud.autoplay = true;
-        div.appendChild(aud);
+      window.__sayuriTempAudios = window.__sayuriTempAudios || [];
+      if (!window.__sayuriTempAudioCleanupBound) {
+        window.__sayuriTempAudioCleanupBound = true;
+        const cleanupTempAudios = () => {
+          const list = window.__sayuriTempAudios || [];
+          while (list.length > 0) {
+            const item = list.pop();
+            try {
+              item.pause();
+              item.removeAttribute("src");
+              item.load();
+            } catch (_e) {}
+          }
+        };
+        window.addEventListener("pagehide", cleanupTempAudios);
+        window.addEventListener("beforeunload", cleanupTempAudios);
+      }
+
+      if (audioDataUrl && autoAudio.checked) {
+        window.__sayuriPendingAudios = window.__sayuriPendingAudios || [];
+        for (const prevAud of [...(window.__sayuriTempAudios || [])]) {
+          try {
+            prevAud.pause();
+            prevAud.removeAttribute("src");
+            prevAud.load();
+            if (prevAud.parentNode) prevAud.parentNode.removeChild(prevAud);
+          } catch (_e) {}
+        }
+        window.__sayuriTempAudios = [];
+
+        const tempAud = document.createElement("audio");
+        tempAud.preload = "auto";
+        tempAud.autoplay = true;
+        tempAud.volume = 1.0;
+        tempAud.style.display = "none";
+        tempAud.src = audioDataUrl;
+        document.body.appendChild(tempAud);
+        window.__sayuriTempAudios.push(tempAud);
+
+        let playedOk = false;
+
+        const releaseAudio = () => {
+          const idx = window.__sayuriTempAudios.indexOf(tempAud);
+          if (idx !== -1) window.__sayuriTempAudios.splice(idx, 1);
+          const pidx = window.__sayuriPendingAudios.indexOf(triggerPlay);
+          if (pidx !== -1) window.__sayuriPendingAudios.splice(pidx, 1);
+          try {
+            tempAud.pause();
+            tempAud.removeAttribute("src");
+            tempAud.load();
+            if (tempAud.parentNode) tempAud.parentNode.removeChild(tempAud);
+          } catch (_e) {}
+        };
+
+        const triggerPlay = () => {
+          if (playedOk) return Promise.resolve();
+          try {
+            if (!tempAud.getAttribute("src")) {
+              tempAud.src = audioDataUrl;
+            }
+            const p = tempAud.play();
+            if (p && typeof p.then === "function") {
+              return p.then(() => {
+                playedOk = true;
+                const pidx = window.__sayuriPendingAudios.indexOf(triggerPlay);
+                if (pidx !== -1) window.__sayuriPendingAudios.splice(pidx, 1);
+              }).catch(() => {
+                if (!playedOk && !window.__sayuriPendingAudios.includes(triggerPlay)) {
+                  window.__sayuriPendingAudios.push(triggerPlay);
+                }
+              });
+            }
+          } catch (_e) {
+            if (!playedOk && !window.__sayuriPendingAudios.includes(triggerPlay)) {
+              window.__sayuriPendingAudios.push(triggerPlay);
+            }
+          }
+          return Promise.resolve();
+        };
+
+        tempAud.addEventListener("canplay", () => {
+          if (!playedOk) {
+            triggerPlay();
+          }
+        }, { once: true });
+        tempAud.addEventListener("error", () => {
+          releaseAudio();
+        });
+        tempAud.addEventListener("ended", releaseAudio);
+        triggerPlay();
+
+        if (!window.__sayuriUnlockListenersBound) {
+          window.__sayuriUnlockListenersBound = true;
+          const flushPendingAudios = () => {
+            const queue = [...(window.__sayuriPendingAudios || [])];
+            window.__sayuriPendingAudios = [];
+            for (const fn of queue) {
+              try {
+                const res = fn();
+                if (res && typeof res.catch === "function") {
+                  res.catch(() => {});
+                }
+              } catch (_e) {}
+            }
+          };
+          window.addEventListener("pointerdown", flushPendingAudios, { passive: true });
+          window.addEventListener("keydown", flushPendingAudios, { passive: true });
+          window.addEventListener("focus", flushPendingAudios, { passive: true });
+        }
       }
       if (meta) {
         const m = document.createElement("div");
@@ -355,6 +536,67 @@ HTML_TEMPLATE = """<!doctype html>
       }
       messagesEl.appendChild(div);
       messagesEl.scrollTop = messagesEl.scrollHeight;
+    }
+
+    const seenHistoryKeys = new Set();
+    let historySyncInFlight = false;
+    let sessionBaselineTs = null;
+
+    function formatNowTs() {
+      const d = new Date();
+      const pad = (n) => String(n).padStart(2, "0");
+      return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+    }
+
+    function registerSeenMsg(role, text) {
+      const clean = (text || "").trim();
+      if (!clean) return;
+      seenHistoryKeys.add(`${role}|${clean}`);
+    }
+
+    async function syncHistoryFromFile() {
+      if (historySyncInFlight) return;
+      historySyncInFlight = true;
+      try {
+        const res = await fetch("/api/history?limit=60", { cache: "no-store" });
+        if (!res.ok) return;
+        const data = await res.json();
+        const list = Array.isArray(data.entries) ? data.entries : [];
+        if (sessionBaselineTs === null) {
+          const lastTs = list.length > 0 ? (list[list.length - 1].ts || "") : "";
+          sessionBaselineTs = lastTs || formatNowTs();
+          for (const item of list) {
+            const role = item.role === "user" ? "user" : "sayuri";
+            const txt = (item.text || "").trim();
+            if (txt) seenHistoryKeys.add(`${role}|${txt}`);
+          }
+          return;
+        }
+        for (const item of list) {
+          const ts = (item.ts || "").trim();
+          if (ts && sessionBaselineTs && ts < sessionBaselineTs) continue;
+          const role = item.role === "user" ? "user" : "sayuri";
+          const txt = (item.text || "").trim();
+          if (!txt) continue;
+          const sig = `${role}|${txt}`;
+          if (seenHistoryKeys.has(sig)) continue;
+          seenHistoryKeys.add(sig);
+          const meta = role === "sayuri"
+            ? `${ts || ""} · emo: ${item.emocao || "neutra"} · ao vivo`
+            : `${ts || ""} · ao vivo`;
+          addMsg(role, txt, meta, [], "");
+        }
+      } catch (_e) {
+      } finally {
+        historySyncInFlight = false;
+      }
+    }
+
+    function startFreshChatView() {
+      messagesEl.innerHTML = "";
+      seenHistoryKeys.clear();
+      sessionBaselineTs = formatNowTs();
+      syncHistoryFromFile();
     }
 
     async function readFiles(files) {
@@ -382,20 +624,61 @@ HTML_TEMPLATE = """<!doctype html>
       return out;
     }
 
-    document.getElementById("chatForm").addEventListener("submit", async (e) => {
+    const chatForm = document.getElementById("chatForm");
+    const promptInputEl = document.getElementById("promptInput");
+    const listContainer = (typeof chatBox !== "undefined" && chatBox) ? chatBox : messagesEl;
+
+    if (promptInputEl && chatForm) {
+      promptInputEl.addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter" && !ev.shiftKey && !ev.isComposing) {
+          ev.preventDefault();
+          if (typeof chatForm.requestSubmit === "function") {
+            chatForm.requestSubmit();
+          } else {
+            chatForm.dispatchEvent(new Event("submit", { cancelable: true }));
+          }
+        }
+      });
+    }
+
+    chatForm.addEventListener("submit", async (e) => {
       e.preventDefault();
-      const text = promptInput.value.trim();
+      const inputEl = promptInputEl || document.getElementById("promptInput");
+      const sendBtn = document.querySelector("#chatForm button[type='submit']");
+      if (sendBtn && sendBtn.disabled) return;
+
+      const text = (inputEl ? inputEl.value : "").trim();
       const attachments = await readFiles(fileInput.files);
       if (!text && !attachments.length) return;
 
       const imgs = attachments.filter(a => a.is_image && a.data_url).map(a => a.data_url);
       addMsg("user", text || "(enviou anexo)", attachments.length ? `Anexos: ${attachments.map(a => a.name).join(", ")}` : "", imgs);
-      promptInput.value = "";
+      if (inputEl) {
+        inputEl.value = "";
+        inputEl.focus();
+      }
       fileInput.value = "";
       attachInfo.textContent = "Nenhum anexo";
 
+      if (sendBtn) sendBtn.disabled = true;
+      const startTs = Date.now();
+      const thinkingEl = document.createElement("div");
+      thinkingEl.className = "msg sayuri";
+      thinkingEl.id = "sayuriThinkingBubble";
+      thinkingEl.innerHTML = `<div>Sayuri está pensando e escrevendo... <span id="thinkingElapsed">0s</span></div><div class="meta">status: gerando resposta local</div>`;
+      if (listContainer) {
+        listContainer.appendChild(thinkingEl);
+        listContainer.scrollTop = listContainer.scrollHeight;
+      }
+      const elapsedTimer = setInterval(() => {
+        const el = document.getElementById("thinkingElapsed");
+        if (el) el.textContent = `${Math.floor((Date.now() - startTs) / 1000)}s`;
+      }, 500);
+
       applyAnim("pensando_busca", currentEmotion);
-      const res = await fetch("/api/chat", {
+      let res;
+      try {
+        res = await fetch("/api/chat", {
         method: "POST",
         headers: {"Content-Type": "application/json"},
         body: JSON.stringify({
@@ -406,17 +689,26 @@ HTML_TEMPLATE = """<!doctype html>
           voice_decisive: voiceDecisive
         })
       });
-      const data = await res.json();
-      const emo = data.emocao || "neutra";
-      if (data.anim_id) applyAnim(data.anim_id, emo);
-      updateStatus(data.mode_used || modeSelect.value, emo);
-      addMsg(
-        "sayuri",
-        data.text_to_speak || "",
-        `emoção: ${emo} · modo: ${data.mode_used} · anim: ${data.anim_id}`,
-        [],
-        data.audio_data_url || ""
-      );
+        const data = await res.json();
+        const emo = data.emocao || "neutra";
+        if (data.anim_id) applyAnim(data.anim_id, emo);
+        updateStatus(data.mode_used || modeSelect.value, emo);
+        registerSeenMsg("sayuri", data.text_to_speak || "");
+        addMsg(
+          "sayuri",
+          data.text_to_speak || "",
+          `emoção: ${emo} · modo: ${data.mode_used} · anim: ${data.anim_id}`,
+          [],
+          data.audio_data_url || ""
+        );
+      } catch (err) {
+        addMsg("sayuri", `[Erro ao consultar o chat]: ${err}`, "status: erro na requisição");
+      } finally {
+        clearInterval(elapsedTimer);
+        const bubble = document.getElementById("sayuriThinkingBubble");
+        if (bubble) bubble.remove();
+        if (sendBtn) sendBtn.disabled = false;
+      }
     });
 
     function drawFrame() {
@@ -462,14 +754,70 @@ HTML_TEMPLATE = """<!doctype html>
     }
     refreshAvatarLayer();
     drawFrame();
+    syncHistoryFromFile();
+    setInterval(syncHistoryFromFile, 2500);
   </script>
 </body>
 </html>
 """
 
 
+def _resolve_history_file(project_root: Path) -> Path:
+    primary = project_root / "memory" / "historico_sayuri.txt"
+    if primary.exists():
+        return primary
+    fallback = project_root / "historico_sayuri.txt"
+    return fallback if fallback.exists() else primary
+
+
+def _parse_history_entries(history_path: Path, limit: int = 80) -> list[dict]:
+    if not history_path.exists():
+        return []
+    try:
+        raw_text = history_path.read_text(encoding="utf-8", errors="replace")
+    except Exception:
+        return []
+
+    header_re = re.compile(r"^\[(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})\]\s+(Você|Sayuri(?:\s*\(([^)]+)\))?):\s*(.*)$")
+    entries: list[dict] = []
+    current: dict | None = None
+
+    for line in raw_text.splitlines():
+        if set(line.strip()) == {"-"} and len(line.strip()) >= 10:
+            continue
+        m = header_re.match(line)
+        if m:
+            if current is not None:
+                current["text"] = current["text"].strip()
+                if current["text"]:
+                    entries.append(current)
+            ts, speaker_raw, emo_raw, first_msg = m.groups()
+            is_user = speaker_raw.startswith("Você")
+            role = "user" if is_user else "sayuri"
+            emo = (emo_raw or "neutra").strip() if not is_user else ""
+            current = {
+                "ts": ts,
+                "role": role,
+                "emocao": emo,
+                "text": first_msg or "",
+            }
+        elif current is not None:
+            current["text"] += ("\n" + line)
+
+    if current is not None:
+        current["text"] = current["text"].strip()
+        if current["text"]:
+            entries.append(current)
+
+    sliced = entries[-limit:] if limit > 0 else entries
+    for idx, item in enumerate(sliced):
+        item["id"] = f"{item['ts']}|{item['role']}|{item['text']}|{idx}"
+    return sliced
+
+
 def run_panel(project_root: Path, host: str = "127.0.0.1", port: int = 7860) -> None:
     runtime = SayuriRuntime(project_root=project_root)
+    history_file = _resolve_history_file(project_root)
     anim_mgr = Animation2DManager(project_root / "assets" / "animations_2d")
 
     options_html = "\n".join(
@@ -512,6 +860,20 @@ def run_panel(project_root: Path, host: str = "127.0.0.1", port: int = 7860) -> 
                 self._send_json({"error": "avatar_not_found"}, 404)
                 return
 
+            if self.path.startswith("/api/history"):
+                limit = 60
+                if "?" in self.path:
+                    qs = self.path.split("?", 1)[1]
+                    for part in qs.split("&"):
+                        if part.startswith("limit="):
+                            try:
+                                limit = max(1, min(200, int(part.split("=", 1)[1])))
+                            except ValueError:
+                                pass
+                entries = _parse_history_entries(history_file, limit=limit)
+                self._send_json({"entries": entries, "path": str(history_file)})
+                return
+
             self._send_json({"error": "not_found"}, 404)
 
         def do_POST(self) -> None:
@@ -549,9 +911,11 @@ def run_panel(project_root: Path, host: str = "127.0.0.1", port: int = 7860) -> 
                         attach_parts.append(f"[Anexo binário {name}, {att.get('size', len(raw_b64))} bytes]")
 
                 full_prompt = "\n".join([p for p in (text, *attach_parts) if p]).strip()
+                t_req_start = time.perf_counter()
                 try:
                     out = runtime.handle_utterance(full_prompt)
                 except Exception as exc:
+                    print(f"[SayuriV3 Panel] Erro em /api/chat: {exc}", flush=True)
                     spec = anim_mgr.sync_from_turn("determinada", mode=runtime.mode, speaking=False)
                     self._send_json({
                         "text_to_speak": f"[Aviso no modo {runtime.mode}]: {exc}",
@@ -564,15 +928,23 @@ def run_panel(project_root: Path, host: str = "127.0.0.1", port: int = 7860) -> 
                         "audio_data_url": "",
                     })
                     return
+                t_llm_done = time.perf_counter()
                 spec = anim_mgr.sync_from_turn(out.emocao, mode=out.mode_used, speaking=True)
 
                 audio_data_url = ""
+                t_tts_start = time.perf_counter()
                 if body.get("want_audio"):
                     with tempfile.TemporaryDirectory() as tmpd:
-                        wav_file = Path(tmpd) / "sayuri_reply.wav"
-                        if _synthesize_speech_wav(out.text_to_speak or "", wav_file):
-                            b64_wav = base64.b64encode(wav_file.read_bytes()).decode("ascii")
-                            audio_data_url = f"data:audio/wav;base64,{b64_wav}"
+                        mp3_file = Path(tmpd) / "sayuri_reply.mp3"
+                        ok_audio, mime = _synthesize_speech_media(_clean_text_for_speech(out.text_to_speak or ""), mp3_file)
+                        if ok_audio and mime:
+                            b64_aud = base64.b64encode(mp3_file.read_bytes()).decode("ascii")
+                            audio_data_url = f"data:{mime};base64,{b64_aud}"
+                t_tts_done = time.perf_counter()
+                print(
+                    f"[SayuriV3 Panel] Timing /api/chat: runtime={t_llm_done - t_req_start:.2f}s | tts={t_tts_done - t_tts_start:.2f}s | total={t_tts_done - t_req_start:.2f}s | want_audio={bool(body.get('want_audio'))}",
+                    flush=True,
+                )
 
                 self._send_json({
                     "text_to_speak": out.text_to_speak,
