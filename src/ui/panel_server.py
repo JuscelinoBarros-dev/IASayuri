@@ -314,24 +314,87 @@ HTML_TEMPLATE = """<!doctype html>
     const attachInfo = document.getElementById("attachInfo");
     const promptInput = document.getElementById("promptInput");
 
-    function refreshAvatarLayer() {
+    let poseTimer = null;
+    let poseIdx = 0;
+
+    function triggerPoseFlash() {
+      avatarPng.style.filter = "brightness(1.22) drop-shadow(0 0 10px rgba(245, 194, 231, 0.45))";
+      setTimeout(() => {
+        avatarPng.style.filter = "";
+      }, 220);
+    }
+
+    function getPoseSequenceForAnim(anim, emo) {
+      const seq = Array.isArray(anim.pose_files) && anim.pose_files.length ? [...anim.pose_files] : [];
+      if (anim.anim_id === "falar_onda") {
+        const emoPose = {
+          neutra: "17_parada.png",
+          charmosa: "05_seduzindo.png",
+          manhosa: "19_carente.png",
+          determinada: "07_focada_olhar_fixo.png",
+        }[emo] || "17_parada.png";
+        return ["23_falando.png", emoPose, "23_falando.png", "22_feliz.png"];
+      }
+      if (!seq.length && anim.asset_rel) {
+        seq.push(anim.asset_rel);
+      }
+      return seq;
+    }
+
+    function setCurrentPoseFile(fname) {
+      if (!fname) return;
+      const targetSrc = `/assets/poses/${encodeURIComponent(fname)}`;
+      if (!avatarPng.src.endsWith(targetSrc)) {
+        avatarPng.src = targetSrc;
+      }
+      avatarPng.style.display = "block";
+      canvas.style.opacity = "0.18";
+    }
+
+    function refreshAvatarLayer(shouldFlash = false) {
       const emo = currentEmotion || currentAnim.emocao || "neutra";
-      if (useLegacyPng.checked) {
-        avatarPng.src = `/api/avatar/${encodeURIComponent(emo)}?t=${Date.now()}`;
-        avatarPng.style.display = "block";
-        canvas.style.opacity = "0.28";
-      } else {
+      if (poseTimer) {
+        clearInterval(poseTimer);
+        poseTimer = null;
+      }
+      poseIdx = 0;
+
+      if (!useLegacyPng.checked) {
         avatarPng.style.display = "none";
         canvas.style.opacity = "1";
+        return;
       }
+
+      const seq = getPoseSequenceForAnim(currentAnim, emo);
+      if (seq.length) {
+        setCurrentPoseFile(seq[0]);
+        if (shouldFlash) triggerPoseFlash();
+        if (seq.length > 1) {
+          const intervalMs = Math.max(260, Number(currentAnim.step_ms) || 550);
+          poseTimer = setInterval(() => {
+            poseIdx = (poseIdx + 1) % seq.length;
+            setCurrentPoseFile(seq[poseIdx]);
+          }, intervalMs);
+        }
+        return;
+      }
+
+      avatarPng.src = `/api/avatar/${encodeURIComponent(emo)}?t=${Date.now()}`;
+      avatarPng.style.display = "block";
+      canvas.style.opacity = "0.28";
+      if (shouldFlash) triggerPoseFlash();
     }
 
     avatarPng.addEventListener("error", () => {
+      if (poseTimer) {
+        clearInterval(poseTimer);
+        poseTimer = null;
+      }
       avatarPng.style.display = "none";
       canvas.style.opacity = "1";
     });
 
-    useLegacyPng.addEventListener("change", refreshAvatarLayer);
+    useLegacyPng.addEventListener("change", () => refreshAvatarLayer(true));
 
     voicePriorityBtn.addEventListener("click", () => {
       voiceDecisive = !voiceDecisive;
@@ -341,11 +404,12 @@ HTML_TEMPLATE = """<!doctype html>
 
     function applyAnim(id, emotionOverride = null) {
       const found = ANIMS.find(a => a.anim_id === id) || ANIMS[0];
+      const changed = !currentAnim || currentAnim.anim_id !== found.anim_id || Boolean(emotionOverride);
       currentAnim = found;
       if (emotionOverride) currentEmotion = emotionOverride;
       animSelect.value = found.anim_id;
       animTitle.textContent = `${found.label} (${currentEmotion})`;
-      refreshAvatarLayer();
+      refreshAvatarLayer(changed);
     }
 
     animSelect.addEventListener("change", () => {
@@ -596,7 +660,29 @@ HTML_TEMPLATE = """<!doctype html>
       messagesEl.innerHTML = "";
       seenHistoryKeys.clear();
       sessionBaselineTs = formatNowTs();
-      syncHistoryFromFile();
+  
+    function isChatActiveOnScreen() {
+      return document.visibilityState === "visible" && !document.hidden && document.hasFocus();
+    }
+
+    async function sendChatPresence() {
+      try {
+        await fetch("/api/ui-presence", {
+          method: "POST",
+          headers: {"Content-Type": "application/json"},
+          body: JSON.stringify({ active: isChatActiveOnScreen(), ts: Date.now() }),
+          keepalive: true,
+        });
+      } catch (_e) {}
+    }
+
+    ["visibilitychange", "focus", "blur", "pagehide"].forEach((ev) => {
+      window.addEventListener(ev, sendChatPresence);
+    });
+    sendChatPresence();
+    setInterval(sendChatPresence, 1000);
+
+    syncHistoryFromFile();
     }
 
     async function readFiles(files) {
@@ -716,6 +802,9 @@ HTML_TEMPLATE = """<!doctype html>
       ctx.clearRect(0, 0, canvas.width, canvas.height);
       const cx = canvas.width / 2;
       const cy = canvas.height / 2 + Math.sin(phase) * 5;
+      if (avatarPng && avatarPng.style.display !== "none") {
+        avatarPng.style.transform = `translateY(${(Math.sin(phase) * 3).toFixed(2)}px) scale(${(1 + Math.sin(phase * 0.8) * 0.012).toFixed(4)})`;
+      }
       const r = 52 + Math.sin(phase * 1.3) * 3;
 
       ctx.strokeStyle = currentAnim.accent;
@@ -843,6 +932,22 @@ def run_panel(project_root: Path, host: str = "127.0.0.1", port: int = 7860) -> 
                 self.send_header("Content-Length", str(len(raw)))
                 self.end_headers()
                 self.wfile.write(raw)
+                return
+
+            if self.path.startswith("/assets/poses/"):
+                fname = Path(self.path.split("/assets/poses/", 1)[1].split("?", 1)[0]).name
+                png_path = anim_mgr.pose_path(fname)
+                if png_path and png_path.exists():
+                    raw = png_path.read_bytes()
+                    ctype = mimetypes.guess_type(png_path.name)[0] or "image/png"
+                    self.send_response(200)
+                    self.send_header("Content-Type", ctype)
+                    self.send_header("Cache-Control", "public, max-age=3600")
+                    self.send_header("Content-Length", str(len(raw)))
+                    self.end_headers()
+                    self.wfile.write(raw)
+                    return
+                self._send_json({"error": "pose_not_found"}, 404)
                 return
 
             if self.path.startswith("/api/avatar/"):

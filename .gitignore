@@ -27,3 +27,10 @@ genai.Client
 .env.*
 memory/
 *.bak*
+
+# Backups locais e arquivos de estado temporário
+*.bak.*
+*.ESTAVEL_*
+.env
+memory/floating_avatar_manual.json
+memory/floating_avatar_state.json

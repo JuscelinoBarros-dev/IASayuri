@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import shutil
 import subprocess
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
@@ -12,10 +13,10 @@ from src.router.hybrid_engine import (
     TurnResult,
     parse_mode_switch_command,
 )
+from src.router.memory_loader import append_history_turn
 from src.tools.system_control import handle_system_command
 from src.tools.voice_alarm import VoiceAlarmManager
 from src.tools.web_search import compact_web_summary, extract_web_search_query
-
 
 _CONFIRM_WORDS = {"confirmar", "confirma", "pode esvaziar", "sim", "com certeza", "manda ver"}
 _CANCEL_WORDS = {"cancelar", "cancela", "nao", "não", "deixa pra la", "deixa pra lá"}
@@ -33,6 +34,35 @@ class VoiceTurnOutput:
     requires_confirmation: bool = False
     fallback_used: bool = False
 
+
+
+def _notify_floating_avatar(emotion: str, activity: str = "speaking") -> None:
+    try:
+        from src.ui.floating_avatar import publish_floating_state
+        publish_floating_state(emotion=emotion, activity=activity)
+    except Exception:
+        pass
+
+
+def _handle_floating_window_command(text: str) -> tuple[bool, bool]:
+    """Retorna (matched, enabled) para comandos de ativar/desativar a janela flutuante."""
+    low = " ".join((text or "").strip().lower().split())
+    if not low:
+        return False, True
+    if "janela flutuante" in low or "avatar flutuante" in low:
+        if any(k in low for k in ("desativar", "desativa", "esconder", "esconde", "ocultar", "oculta", "fechar", "sumir", "some")):
+            return True, False
+        if any(k in low for k in ("ativar", "ativa", "mostrar", "mostra", "exibir", "exibe", "abrir", "aparecer", "aparece")):
+            return True, True
+    return False, True
+
+
+def _set_floating_avatar_enabled(enabled: bool) -> None:
+    try:
+        from src.ui.floating_avatar import set_floating_avatar_enabled
+        set_floating_avatar_enabled(enabled)
+    except Exception:
+        pass
 
 class SayuriVoiceRunner:
     def __init__(
@@ -69,6 +99,7 @@ class SayuriVoiceRunner:
         system_action: str | None = None,
         requires_confirmation: bool = False,
     ) -> VoiceTurnOutput:
+        _notify_floating_avatar(emocao, "speaking")
         if self._speak_fn:
             self._speak_fn(msg, emocao)
         return VoiceTurnOutput(
@@ -108,6 +139,7 @@ class SayuriVoiceRunner:
         return None
 
     def handle_utterance(self, utterance: str) -> VoiceTurnOutput:
+        t_start = time.perf_counter()
         clean = (utterance or "").strip()
         if not clean:
             return VoiceTurnOutput(
@@ -116,6 +148,16 @@ class SayuriVoiceRunner:
                 mode_used=self.engine.mode,
                 model_used=self._model_label(),
             )
+
+        matched_win, win_enabled = _handle_floating_window_command(clean)
+        if matched_win:
+            _set_floating_avatar_enabled(win_enabled)
+            msg = (
+                "Certo, ativei a janela flutuante."
+                if win_enabled
+                else "Certo, desativei a janela flutuante."
+            )
+            return self._emit_local_reply(msg, "determinada", "floating_avatar_toggle")
 
         pending_out = self._resolve_pending_action(clean)
         if pending_out is not None:
@@ -159,8 +201,40 @@ class SayuriVoiceRunner:
         web_snippet = compact_web_summary(web_query, max_chars=200) if web_query else None
 
         turn: TurnResult = self.engine.generate(clean, web_snippet=web_snippet)
+        raw_mem = (
+            getattr(self, "memory_path", None)
+            or getattr(getattr(self, "engine", None), "memory_path", None)
+            or "memory/historico_sayuri.txt"
+        )
+        hist_file = Path(raw_mem)
+        if hist_file.name != "historico_sayuri.txt":
+            hist_file = hist_file.parent / "historico_sayuri.txt"
+        if not hist_file.is_absolute() and hasattr(self, "project_root") and self.project_root:
+            candidate = Path(self.project_root) / hist_file
+            if candidate.parent.exists():
+                hist_file = candidate
+
+        t_hist0 = time.perf_counter()
+        try:
+            append_history_turn(
+                hist_file,
+                clean,
+                turn.resposta,
+                emocao=turn.emocao,
+                monologo_interno="",
+            )
+        except Exception as hist_exc:
+            print(f"[SayuriRunner] Falha ao salvar histórico em {hist_file}: {hist_exc}", flush=True)
+        t_hist = time.perf_counter() - t_hist0
+
+        _notify_floating_avatar(turn.emocao, "speaking")
         if self._speak_fn:
             self._speak_fn(turn.resposta, turn.emocao)
+
+        print(
+            f"[SayuriRunner] turn_total={time.perf_counter()-t_start:.2f}s hist={t_hist:.3f}s mode={turn.mode_used}",
+            flush=True,
+        )
 
         return VoiceTurnOutput(
             text_to_speak=turn.resposta,

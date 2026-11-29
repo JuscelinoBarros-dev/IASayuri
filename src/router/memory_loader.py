@@ -65,13 +65,15 @@ def extrair_secoes(caminho: Path) -> tuple[str, str, str]:
     return secao1_texto.strip(), secao2_texto.strip(), secao3_texto.strip()
 
 
-def load_identity_sections(identity_path: Path, max_chars: int = 3000) -> str:
+def load_identity_sections(identity_path: Path, max_chars: int | None = 16000) -> str:
     if not identity_path.exists():
         return ""
     s1, s2, _ = extrair_secoes(identity_path)
     combinado = "\n\n".join(p for p in (s1, s2) if p).strip()
     if not combinado:
         combinado = identity_path.read_text(encoding="utf-8", errors="replace").strip()
+    if max_chars is None or max_chars <= 0:
+        return combinado
     return combinado[:max_chars]
 
 
@@ -113,15 +115,46 @@ def calcular_contexto_temporal(history_tail: str, agora: datetime | None = None)
     return tempo_str, emocao_ant
 
 
-def inferir_emocao_turno(texto_usuario: str, resposta_sayuri: str, fallback: str = "neutra") -> str:
-    base = f"{texto_usuario} {resposta_sayuri}".lower()
-    if any(k in base for k in ("foco", "meta", "código", "codigo", "resolver", "projeto", "vamos", "organizar", "arquitetura")):
-        return "determinada"
-    if any(k in base for k in ("manha", "manhosa", "preguiça", "preguica", "dengo", "sinto falta", "saudade", "acostum")):
-        return "manhosa"
-    if any(k in base for k in ("charme", "charmosa", "elogio", "bonit", "sorriso", "gracinha", "provoc")):
-        return "charmosa"
-    return fallback if fallback in EMOCOES_VALIDAS else "neutra"
+def inferir_emocao_turno(
+    texto_usuario: str,
+    resposta_sayuri: str,
+    fallback: str = "neutra",
+    emocao_anterior: str | None = None,
+) -> str:
+    base_emo = (
+        emocao_anterior.strip().lower()
+        if isinstance(emocao_anterior, str) and emocao_anterior.strip().lower() in EMOCOES_VALIDAS
+        else (fallback.strip().lower() if isinstance(fallback, str) and fallback.strip().lower() in EMOCOES_VALIDAS else "neutra")
+    )
+    user_low = (texto_usuario or "").lower()
+    resp_low = (resposta_sayuri or "").lower()
+    combined = f"{user_low} {resp_low}"
+
+    scores = {emo: 0.0 for emo in EMOCOES_VALIDAS}
+
+    # Sinais graduais por intenção/tom (evita disparar apenas por palavras técnicas soltas)
+    if any(k in user_low for k in ("travou", "urgente", "decisão", "decisao", "resolver", "foco", "meta", "prioridade", "executar")):
+        scores["determinada"] += 1.2
+    if any(k in resp_low for k in ("vamos direto", "foco", "resolver", "passo a passo", "objetivo", "firm")):
+        scores["determinada"] += 0.7
+
+    if any(k in user_low for k in ("cansad", "sono", "preguiça", "preguica", "manha", "manhosa", "dengo", "saudade", "carinho")):
+        scores["manhosa"] += 1.2
+    if any(k in resp_low for k in ("dengo", "manh", "soninho", "colinho", "calma")):
+        scores["manhosa"] += 0.7
+
+    if any(k in user_low for k in ("gracinha", "provoc", "charme", "charmosa", "elogio", "bonita", "linda", "sorriso", "brincando")):
+        scores["charmosa"] += 1.2
+    if any(k in resp_low for k in ("sorriso", "provoc", "charme", "gracinha")):
+        scores["charmosa"] += 0.7
+
+    # Inércia suave para manter continuidade natural entre turnos
+    scores[base_emo] += 0.85
+
+    best_emo = max(scores.items(), key=lambda item: item[1])
+    if best_emo[1] < 1.2:
+        return base_emo
+    return best_emo[0]
 
 
 def append_history_turn(
