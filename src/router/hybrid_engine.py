@@ -238,6 +238,17 @@ def _parse_payload(raw: str, fallback_emo: EmocaoTipo = "neutra") -> tuple[Emoca
     return _norm_emo(None, ans, fallback_emo), ans
 
 
+def _periodo_do_dia(dt: datetime) -> str:
+    h = dt.hour
+    if 5 <= h <= 11:
+        return "manhã"
+    if 12 <= h <= 17:
+        return "tarde"
+    if 18 <= h <= 23:
+        return "noite"
+    return "madrugada"
+
+
 class HybridSayuriEngine:
     def __init__(
         self,
@@ -279,12 +290,14 @@ class HybridSayuriEngine:
         web_snippet: str | None = None,
         light: bool = False,
     ) -> str:
-        now = datetime.now().strftime("%d/%m/%Y %H:%M")
+        now_dt = datetime.now()
+        now = now_dt.strftime("%d/%m/%Y %H:%M")
+        periodo = _periodo_do_dia(now_dt)
         mode_rule = LOCAL_MODE_DIRECTIVE if mode == "local" else OPEN_MODE_DIRECTIVE
         parts = [
             SHARED_LEGACY_DIRECTIVE,
             mode_rule,
-            f"Data/hora: {now} | Última interação: {bundle.elapsed_str} | Estado anterior: {bundle.last_emotion}.",
+            f"Data/hora: {now} ({periodo}) | Última interação: {bundle.elapsed_str} | Estado anterior: {bundle.last_emotion}.",
             'Responda em JSON válido: {"emocao": "neutra|charmosa|manhosa|determinada", "resposta": "..."}',
         ]
         if light:
