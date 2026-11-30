@@ -12,6 +12,18 @@ from PIL import Image, ImageEnhance, ImageTk
 from src.ui.animations_2d import ANIMATIONS_2D, EMOTION_TO_ANIMATION, Animation2DManager
 
 
+from src.core.secure_cache import SecureCache
+
+_AVATAR_STATE_CACHE = SecureCache(max_size=32, ttl=30.0, queue_maxsize=128)
+
+
+def _write_json_atomic(target: Path, payload: dict) -> None:
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = target.with_name(f".{target.name}.tmp")
+    tmp_path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    tmp_path.replace(target)
+
+
 class FloatingSayuriAvatar:
     """Janela flutuante borderless em Tkinter usando os 25 PNGs da Sayuri e estados de voz/emoção."""
 
@@ -107,7 +119,6 @@ class FloatingSayuriAvatar:
 
     def _persist_state(self) -> None:
         try:
-            self.state_file.parent.mkdir(parents=True, exist_ok=True)
             payload = {
                 "emotion": self.current_emotion,
                 "activity": self.current_activity,
@@ -115,7 +126,13 @@ class FloatingSayuriAvatar:
                 "anim_id": self.current_anim_id,
                 "ts": time.time(),
             }
-            self.state_file.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+            cache_key = f"avatar_state:{self.state_file.resolve()}"
+            _AVATAR_STATE_CACHE.enqueue_write(
+                writer_fn=lambda data, p=self.state_file: _write_json_atomic(p, data),
+                payload=payload,
+                cache_key=cache_key,
+                cache_value=dict(payload),
+            )
         except Exception:
             pass
 
@@ -182,17 +199,33 @@ class FloatingSayuriAvatar:
 
     def _poll_external_state_file(self) -> None:
         try:
-            if self.state_file.exists():
-                mtime = self.state_file.stat().st_mtime
-                if mtime > self._last_file_mtime:
-                    self._last_file_mtime = mtime
-                    data = json.loads(self.state_file.read_text(encoding="utf-8"))
-                    if isinstance(data, dict):
-                        emo = self._normalize_emotion(data.get("emotion"))
-                        act = str(data.get("activity") or "idle").lower()
-                        ctx = str(data.get("vscode_context") or "coding")
-                        if (emo, act, ctx) != (self.current_emotion, self.current_activity, self.current_context):
-                            self._apply_state_now(emo, act, ctx)
+            if not self.state_file.exists():
+                return
+            mtime = self.state_file.stat().st_mtime
+            cache_key = f"avatar_state:{self.state_file.resolve()}"
+            data = None
+            if mtime > self._last_file_mtime:
+                self._last_file_mtime = mtime
+                cached = _AVATAR_STATE_CACHE.get(cache_key)
+                if isinstance(cached, dict) and float(cached.get("_mtime", -1)) == mtime:
+                    data = cached
+                else:
+                    parsed = json.loads(self.state_file.read_text(encoding="utf-8"))
+                    if isinstance(parsed, dict):
+                        data = dict(parsed)
+                        data["_mtime"] = mtime
+                        _AVATAR_STATE_CACHE.set(cache_key, dict(data))
+            else:
+                cached = _AVATAR_STATE_CACHE.get(cache_key)
+                if isinstance(cached, dict):
+                    data = cached
+
+            if isinstance(data, dict):
+                emo = self._normalize_emotion(data.get("emotion"))
+                act = str(data.get("activity") or "idle").lower()
+                ctx = str(data.get("vscode_context") or "coding")
+                if (emo, act, ctx) != (self.current_emotion, self.current_activity, self.current_context):
+                    self._apply_state_now(emo, act, ctx)
         except Exception:
             pass
 
@@ -343,14 +376,19 @@ def publish_floating_state(
 ) -> None:
     target = state_file or (Path.cwd() / "memory" / "floating_avatar_state.json")
     try:
-        target.parent.mkdir(parents=True, exist_ok=True)
         payload = {
             "emotion": emotion,
             "activity": activity,
             "vscode_context": vscode_context,
             "ts": time.time(),
         }
-        target.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+        cache_key = f"avatar_state:{target.resolve()}"
+        _AVATAR_STATE_CACHE.enqueue_write(
+            writer_fn=lambda data, p=target: _write_json_atomic(p, data),
+            payload=payload,
+            cache_key=cache_key,
+            cache_value=dict(payload),
+        )
     except Exception:
         pass
 

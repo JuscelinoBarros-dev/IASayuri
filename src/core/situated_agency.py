@@ -544,17 +544,69 @@ class SituatedAgencyController:
 
 
 
-def _load_local_feed_observations(category_key: str, default_items: list[RawObservation]) -> list[RawObservation]:
-    """Carrega observações delimitadas de um JSON local opcional, com fallback leve."""
-    import json
+import json
+from src.core.secure_cache import SecureCache
 
+_SITUATED_FEED_CACHE = SecureCache(max_size=64, ttl=30.0, queue_maxsize=128)
+
+
+def _validate_and_serialize_feed(payload: Any) -> str:
+    if not isinstance(payload, dict):
+        raise ValueError("Payload do feed situado deve ser um objeto JSON (dict).")
+    for cat_key, entries in payload.items():
+        if not isinstance(cat_key, str) or not cat_key.strip():
+            raise ValueError("Chave de categoria inválida no feed situado.")
+        if not isinstance(entries, list):
+            raise ValueError(f"Entradas da categoria '{cat_key}' devem ser uma lista.")
+    return json.dumps(payload, ensure_ascii=False, indent=2)
+
+
+def _write_feed_json_atomic(target: Path, payload: dict[str, Any]) -> None:
+    serialized = _validate_and_serialize_feed(payload)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = target.with_name(f".{target.name}.tmp")
+    tmp_path.write_text(serialized, encoding="utf-8")
+    tmp_path.replace(target)
+
+
+def save_local_feed_observations(payload: dict[str, Any], feed_path: Path | None = None) -> bool:
+    """Valida o JSON e enfileira a gravação em background sem bloquear a execução."""
+    _validate_and_serialize_feed(payload)
+    root = Path(__file__).resolve().parents[2]
+    target = feed_path or (root / "memory" / "situated_feeds.json")
+    cache_key = f"situated_feed:{target.resolve()}"
+    return _SITUATED_FEED_CACHE.enqueue_write(
+        writer_fn=lambda data, p=target: _write_feed_json_atomic(p, data),
+        payload=dict(payload),
+        cache_key=cache_key,
+        cache_value=dict(payload),
+    )
+
+
+def get_situated_feed_cache_stats() -> dict[str, int]:
+    """Retorna métricas de hits, misses, evicções, expiração e fila do cache."""
+    return _SITUATED_FEED_CACHE.stats()
+
+
+def _load_local_feed_observations(category_key: str, default_items: list[RawObservation]) -> list[RawObservation]:
+    """Carrega observações delimitadas de um JSON local opcional usando SecureCache."""
     root = Path(__file__).resolve().parents[2]
     feed_file = root / "memory" / "situated_feeds.json"
-    if not feed_file.exists():
-        return list(default_items)
+    cache_key = f"situated_feed:{feed_file.resolve()}"
+
     try:
-        data = json.loads(feed_file.read_text(encoding="utf-8"))
-        entries = data.get(category_key) if isinstance(data, dict) else None
+        data = _SITUATED_FEED_CACHE.get(cache_key)
+        if not isinstance(data, dict):
+            if not feed_file.exists():
+                return list(default_items)
+            parsed = json.loads(feed_file.read_text(encoding="utf-8"))
+            if not isinstance(parsed, dict):
+                return list(default_items)
+            _validate_and_serialize_feed(parsed)
+            data = parsed
+            _SITUATED_FEED_CACHE.set(cache_key, dict(data))
+
+        entries = data.get(category_key)
         if not isinstance(entries, list) or not entries:
             return list(default_items)
         out: list[RawObservation] = []
