@@ -1152,6 +1152,34 @@ def _handle_browser_intent(low: str, raw: str) -> SystemCommandResult | None:
     return None
 
 
+def _handle_close_cdp_tab_intent(low: str) -> SystemCommandResult | None:
+    """Fecha a aba ativa no Chrome via CDP quando o comando se refere a aba."""
+    if not re.search(r"\b(?:fechar|fecha|feche|encerrar|encerra)\b.*\baba\b", low):
+        return None
+    if re.search(r"\baba\s+(?:n[uú]mero\s*)?\d+\b", low):
+        return None
+
+    try:
+        from src.tools.browser_cdp_bridge import close_active_cdp_tab
+
+        res = close_active_cdp_tab()
+        if res.ok:
+            label = res.summary or "aba ativa"
+            return _finalize_command_result(
+                "close_cdp_tab",
+                SystemCommandResult(True, "close_cdp_tab", f"Deu certo: fechei a aba {label}."),
+            )
+        return _finalize_command_result(
+            "close_cdp_tab",
+            SystemCommandResult(True, "close_cdp_tab", f"Não consegui fechar a aba ({res.detail})."),
+        )
+    except Exception as exc:
+        return _finalize_command_result(
+            "close_cdp_tab",
+            SystemCommandResult(True, "close_cdp_tab", f"Falha ao fechar aba no navegador: {exc}"),
+        )
+
+
 def _handle_focus_cdp_tab_intent(low: str, raw: str) -> SystemCommandResult | None:
     """Foca uma aba aberta no Chrome via CDP pelo índice (1-based) ou título/URL."""
     if not re.search(r"\b(?:focar|foca|ativar|ativa|ir\s+para|mudar\s+para|trocar\s+para)\b.*\baba\b", low):
@@ -1411,6 +1439,11 @@ def handle_system_command(text: str) -> SystemCommandResult:
     b_intent = _handle_browser_intent(low, raw)
     if b_intent:
         return b_intent
+
+    # 4.24. Fechar aba ativa do Chrome via CDP
+    c_tab = _handle_close_cdp_tab_intent(low)
+    if c_tab:
+        return c_tab
 
     # 4.25. Focar aba do Chrome via CDP por índice ou título
     f_tab = _handle_focus_cdp_tab_intent(low, raw)

@@ -376,3 +376,31 @@ def focus_cdp_tab(query: str = "", index: int | None = None, timeout: float = 2.
         res = CdpActionResult(False, "focus_tab", f"falha_activate:{exc}", "")
         _record_cdp("focus_tab", False, endpoint, res.detail)
         return res
+def close_active_cdp_tab(timeout: float = 2.5) -> CdpActionResult:
+    """Fecha a aba ativa/principal do Chrome via CDP (/json/close/<id>)."""
+    endpoint = _cdp_base_url()
+    tabs = [t for t in list_cdp_tabs(timeout=timeout) if t.get("type") == "page"]
+    if not tabs:
+        res = CdpActionResult(False, "close_tab", "nenhuma_aba_cdp", "")
+        _record_cdp("close_tab", False, endpoint, res.detail)
+        return res
+
+    target = tabs[0]
+    tab_id = str(target.get("id") or "").strip()
+    if not tab_id:
+        res = CdpActionResult(False, "close_tab", "sem_id_aba", "")
+        _record_cdp("close_tab", False, endpoint, res.detail)
+        return res
+
+    close_url = f"{endpoint}/json/close/{urllib.parse.quote(tab_id, safe='')}"
+    try:
+        with urllib.request.urlopen(close_url, timeout=timeout) as resp:
+            _ = resp.read()
+        title_label = str(target.get("title") or target.get("url") or tab_id).strip()
+        res = CdpActionResult(True, "close_tab", "ok", title_label)
+        _record_cdp("close_tab", True, endpoint, title_label[:80])
+        return res
+    except Exception as exc:
+        res = CdpActionResult(False, "close_tab", f"falha_close:{exc}", "")
+        _record_cdp("close_tab", False, endpoint, res.detail)
+        return res
