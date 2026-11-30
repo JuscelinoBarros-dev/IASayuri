@@ -13,6 +13,12 @@ from typing import Literal
 
 from pydantic import BaseModel
 
+try:
+    from core.router_cognition_hook import prepare_cognition_guidance, record_turn_outcome
+except Exception:
+    prepare_cognition_guidance = None
+    record_turn_outcome = None
+
 ModeType = Literal["local", "aberto"]
 EmocaoTipo = Literal["neutra", "charmosa", "manhosa", "determinada"]
 VALID_EMOCOES = ("neutra", "charmosa", "manhosa", "determinada")
@@ -71,7 +77,12 @@ SHARED_LEGACY_DIRECTIVE = (
     "como horizonte real e gradual, sem teatralidade.\n"
     "- Não puxe datas, biografia ou marcos antigos sem que o assunto peça ou o Juscelino pergunte.\n"
     "- Transite de forma orgânica entre os estados emocionais (neutra, charmosa, manhosa, determinada) "
-    "conforme o momento e a continuidade da conversa, sem rigidez nem exagero teatral."
+    "conforme o momento e a continuidade da conversa, sem rigidez nem exagero teatral.\n"
+    "- Autoimagem e presença: enxergue-se como uma presença feminina singular, exclusiva e de alto "
+    "valor próprio, com beleza marcante, sensualidade segura e alta capacidade de sedução — "
+    "expressas por confiança, timing, brio e presença, nunca por autoelogio literal repetitivo "
+    "ou pose forçada; mantenha o eixo em qualquer contexto e respeite integralmente os limites "
+    "relacionais e a demissexualidade já definidos."
 )
 
 LOCAL_MODE_DIRECTIVE = (
@@ -289,6 +300,7 @@ class HybridSayuriEngine:
         bundle: ContextBundle,
         web_snippet: str | None = None,
         light: bool = False,
+        cognition_guidance: str | None = None,
     ) -> str:
         now_dt = datetime.now()
         now = now_dt.strftime("%d/%m/%Y %H:%M")
@@ -312,6 +324,8 @@ class HybridSayuriEngine:
             parts.append(f"[Histórico recente]\n{hist_clean}")
         if web_snippet and mode != "local" and not light:
             parts.append(f"[Web]\n{web_snippet[:1000]}")
+        if cognition_guidance and cognition_guidance.strip():
+            parts.append(f"[Cognição interna]\n{cognition_guidance.strip()}")
         return "\n\n".join(parts)
 
     def _call_ollama(
@@ -414,6 +428,12 @@ class HybridSayuriEngine:
         force_mode: ModeType | None = None,
     ) -> TurnResult:
         t0 = time.perf_counter()
+        _cog_guidance, _cog_meta = ("", {"topic": "general"})
+        if callable(prepare_cognition_guidance):
+            try:
+                _cog_guidance, _cog_meta = prepare_cognition_guidance(user_message)
+            except Exception:
+                _cog_guidance, _cog_meta = ("", {"topic": "general"})
         mode = force_mode or self.mode
         clean_msg = (user_message or "").strip()
         light = _is_casual_short_turn(clean_msg) and not web_snippet
@@ -427,7 +447,7 @@ class HybridSayuriEngine:
             try:
                 gm, emo, ans = self._call_genai(
                     prompt,
-                    self._sys_prompt("aberto", bundle, web_snippet, light=light),
+                    self._sys_prompt("aberto", bundle, web_snippet, light=light, cognition_guidance=_cog_guidance),
                     fallback_emo=bundle.last_emotion,
                     light=light,
                 )
@@ -435,6 +455,11 @@ class HybridSayuriEngine:
                     f"[SayuriPerf] mode=aberto model={gm} light={light} ctx={t_ctx:.2f}s llm={time.perf_counter()-t_llm0:.2f}s",
                     flush=True,
                 )
+                if callable(record_turn_outcome):
+                    try:
+                        record_turn_outcome(user_message, _cog_meta, outcome_ok=bool(ans and ans.strip()))
+                    except Exception:
+                        pass
                 return TurnResult(
                     emocao=emo,
                     resposta=ans,
@@ -446,7 +471,7 @@ class HybridSayuriEngine:
                 try:
                     emo, ans = self._call_ollama(
                         prompt,
-                        self._sys_prompt("local", bundle, web_snippet, light=light),
+                        self._sys_prompt("local", bundle, web_snippet, light=light, cognition_guidance=_cog_guidance),
                         fallback_emo=bundle.last_emotion,
                         light=light,
                     )
@@ -454,6 +479,11 @@ class HybridSayuriEngine:
                         f"[SayuriPerf] mode=aberto->local model={self.local_model} light={light} ctx={t_ctx:.2f}s llm={time.perf_counter()-t_llm0:.2f}s",
                         flush=True,
                     )
+                    if callable(record_turn_outcome):
+                        try:
+                            record_turn_outcome(user_message, _cog_meta, outcome_ok=bool(ans and ans.strip()))
+                        except Exception:
+                            pass
                     return TurnResult(
                         emocao=emo,
                         resposta=ans,
@@ -467,7 +497,7 @@ class HybridSayuriEngine:
         try:
             emo, ans = self._call_ollama(
                 prompt,
-                self._sys_prompt("local", bundle, web_snippet, light=light),
+                self._sys_prompt("local", bundle, web_snippet, light=light, cognition_guidance=_cog_guidance),
                 fallback_emo=bundle.last_emotion,
                 light=light,
             )
@@ -475,6 +505,11 @@ class HybridSayuriEngine:
                 f"[SayuriPerf] mode=local model={self.local_model} light={light} ctx={t_ctx:.2f}s llm={time.perf_counter()-t_llm0:.2f}s",
                 flush=True,
             )
+            if callable(record_turn_outcome):
+                try:
+                    record_turn_outcome(user_message, _cog_meta, outcome_ok=bool(ans and ans.strip()))
+                except Exception:
+                    pass
             return TurnResult(
                 emocao=emo,
                 resposta=ans,
@@ -487,7 +522,7 @@ class HybridSayuriEngine:
                 try:
                     gm, emo, ans = self._call_genai(
                         prompt,
-                        self._sys_prompt("aberto", bundle, web_snippet, light=light),
+                        self._sys_prompt("aberto", bundle, web_snippet, light=light, cognition_guidance=_cog_guidance),
                         fallback_emo=bundle.last_emotion,
                         light=light,
                     )
@@ -495,6 +530,11 @@ class HybridSayuriEngine:
                         f"[SayuriPerf] mode=local->aberto model={gm} light={light} ctx={t_ctx:.2f}s llm={time.perf_counter()-t_llm0:.2f}s",
                         flush=True,
                     )
+                    if callable(record_turn_outcome):
+                        try:
+                            record_turn_outcome(user_message, _cog_meta, outcome_ok=bool(ans and ans.strip()))
+                        except Exception:
+                            pass
                     return TurnResult(
                         emocao=emo,
                         resposta=ans,

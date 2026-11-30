@@ -561,12 +561,236 @@ def _handle_focus_window(low: str) -> SystemCommandResult | None:
     return SystemCommandResult(True, "focus_window", f"Não consegui focar a janela de {target} agora.")
 
 
+
+_LAST_ACTION_STATUS: dict[str, object] = {
+    "action": "nenhuma",
+    "status": "sem_registro",
+    "ok": None,
+    "reason": "Nenhuma ação verificada foi executada ainda.",
+    "detail": "",
+}
+
+
+def _record_verification(action: str, ok: bool, reason: str, detail: str = "") -> None:
+    _LAST_ACTION_STATUS["action"] = action
+    _LAST_ACTION_STATUS["status"] = "deu certo" if ok else "deu errado"
+    _LAST_ACTION_STATUS["ok"] = ok
+    _LAST_ACTION_STATUS["reason"] = reason
+    _LAST_ACTION_STATUS["detail"] = detail
+
+
+def get_last_action_status() -> dict[str, object]:
+    return dict(_LAST_ACTION_STATUS)
+
+
+def _open_url_in_browser(url: str, new_window: bool = True) -> tuple[bool, str]:
+    """Abre a URL (preferencialmente em nova janela) e verifica se não houve erro imediato."""
+    import time
+
+    env = os.environ.copy()
+    env.setdefault("DISPLAY", ":0")
+    uid = os.getuid()
+    env.setdefault("XDG_RUNTIME_DIR", f"/run/user/{uid}")
+
+    openers = ("google-chrome", "chromium", "chromium-browser", "firefox", "xdg-open", "gio")
+    found = [name for name in openers if shutil.which(name)]
+    if not found:
+        return False, "Nenhum comando de abertura de navegador (chrome, firefox, xdg-open, gio) foi encontrado no sistema."
+
+    last_err = ""
+    for opener in found:
+        exe = shutil.which(opener)
+        if not exe:
+            continue
+        if opener == "gio":
+            cmd = [exe, "open", url]
+        elif new_window and opener in ("google-chrome", "chromium", "chromium-browser", "firefox"):
+            cmd = [exe, "--new-window", url]
+        else:
+            cmd = [exe, url]
+        try:
+            proc = subprocess.Popen(
+                cmd,
+                env=env,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
+                start_new_session=True,
+            )
+            time.sleep(0.35)
+            rc = proc.poll()
+            if rc is not None and rc != 0:
+                err_txt = ""
+                if proc.stderr:
+                    try:
+                        err_txt = proc.stderr.read().decode("utf-8", errors="ignore").strip()
+                    except Exception:
+                        err_txt = ""
+                last_err = f"{opener} encerrou com código {rc}" + (f": {err_txt[:160]}" if err_txt else ".")
+                continue
+            modo = "nova janela" if (new_window and opener in ("google-chrome", "chromium", "chromium-browser", "firefox")) else "padrão"
+            return True, f"Disparado via {opener} ({modo}) para {url}."
+        except Exception as exc:
+            last_err = f"Falha ao executar {opener}: {exc}"
+            continue
+
+    return False, last_err or "Não foi possível iniciar nenhum navegador para abrir a URL."
+
+
+def _resolve_first_youtube_video(query: str) -> tuple[str | None, str]:
+    """Busca o primeiro vídeo no YouTube e retorna (url_ou_none, diagnostico)."""
+    import re
+    import urllib.parse
+    import urllib.request
+    from urllib.error import URLError
+
+    encoded = urllib.parse.quote_plus(query)
+    search_url = f"https://www.youtube.com/results?search_query={encoded}"
+    req = urllib.request.Request(
+        search_url,
+        headers={"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36"},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=6.0) as resp:
+            status_code = getattr(resp, "status", 200)
+            if status_code >= 400:
+                return None, f"O YouTube respondeu com status HTTP {status_code} na busca."
+            html = resp.read().decode("utf-8", errors="ignore")
+        m = re.search(r'"videoId":"([a-zA-Z0-9_-]{11})"', html)
+        if not m:
+            return None, "A página de busca do YouTube carregou, mas não retornou nenhum ID de vídeo válido."
+        vid = m.group(1)
+        return f"https://www.youtube.com/watch?v={vid}", f"Vídeo confirmado (ID {vid})."
+    except TimeoutError:
+        return None, "A busca no YouTube demorou demais e atingiu o tempo limite (timeout)."
+    except URLError as exc:
+        return None, f"Falha de rede ou conexão ao consultar o YouTube: {exc.reason}."
+    except Exception as exc:
+        return None, f"Erro inesperado ao buscar o vídeo no YouTube: {exc}."
+
+
+def _handle_youtube(low: str, raw: str) -> SystemCommandResult | None:
+    import re
+
+    if "youtube" not in low and not re.search(
+        r"\b(?:toca|tocar|toque|coloca|colocar|coloque|reproduz|reproduzir|assiste|assistir)\s+(?:o\s+video|a\s+musica|video)\b",
+        low,
+    ):
+        return None
+
+    # 1. Abrir apenas a página inicial do YouTube
+    if re.match(r"^(?:por favor[, ]+)?(?:abr[ai]|abrir|acess[ae]|acessar|entr[ae]|entrar)\s+(?:o\s+|no\s+)?youtube\s*$", low):
+        ok, diag = _open_url_in_browser("https://www.youtube.com")
+        _record_verification("abrir_youtube", ok, diag, "https://www.youtube.com")
+        if ok:
+            return SystemCommandResult(True, "youtube", f"Deu certo: abri o YouTube no navegador. ({diag})")
+        return SystemCommandResult(True, "youtube", f"Deu errado ao abrir o YouTube: {diag}")
+
+    # 2. Pesquisar explicitamente no YouTube
+    m_search = re.search(
+        r"(?:pesquis[ae]|pesquisar|busc[ae]|buscar|procur[ae]|procurar)\s+(?:por\s+)?(.+?)\s+(?:no|na)\s+youtube\b",
+        low,
+    ) or re.search(
+        r"(?:pesquis[ae]|pesquisar|busc[ae]|buscar|procur[ae]|procurar)\s+(?:no|na)\s+youtube\s+(?:por\s+|sobre\s+)?(.+)$",
+        low,
+    )
+    if m_search:
+        query = m_search.group(1).strip()
+        if query:
+            import urllib.parse
+            url = f"https://www.youtube.com/results?search_query={urllib.parse.quote_plus(query)}"
+            ok, diag = _open_url_in_browser(url)
+            _record_verification("buscar_youtube", ok, diag, query)
+            if ok:
+                return SystemCommandResult(True, "youtube", f"Deu certo: abri a busca por '{query}' no YouTube.")
+            return SystemCommandResult(True, "youtube", f"Deu errado ao buscar '{query}' no YouTube: {diag}")
+
+    # 3. Tocar / abrir um vídeo específico no YouTube
+    m_play = re.search(
+        r"(?:abr[ai]|abrir|toc[ae]|tocar|toque|coloc[ae]|colocar|coloque|reproduz[ai]?|reproduzir|assist[aei]|assistir|p[oõ]e|por)\s+(?:o\s+video\s+|a\s+musica\s+|um\s+video\s+(?:de|sobre)\s+)?(.+?)\s+(?:no|na)\s+youtube\b",
+        low,
+    ) or re.search(
+        r"(?:no|na)\s+youtube[, ]+(?:abr[ai]|abrir|toc[ae]|tocar|toque|coloc[ae]|colocar|coloque|reproduz[ai]?|reproduzir)\s+(.+)$",
+        low,
+    )
+    if m_play:
+        query = m_play.group(1).strip()
+        if query:
+            import urllib.parse
+            video_url, resolve_diag = _resolve_first_youtube_video(query)
+            if video_url:
+                ok, open_diag = _open_url_in_browser(video_url)
+                diag_full = f"{resolve_diag} {open_diag}".strip()
+                _record_verification("tocar_video_youtube", ok, diag_full, video_url)
+                if ok:
+                    return SystemCommandResult(True, "youtube", f"Deu certo: encontrei e abri '{query}' no YouTube.")
+                return SystemCommandResult(True, "youtube", f"Deu errado ao abrir o vídeo '{query}': {open_diag}")
+
+            fallback_url = f"https://www.youtube.com/results?search_query={urllib.parse.quote_plus(query)}"
+            ok_fb, fb_diag = _open_url_in_browser(fallback_url)
+            reason_fb = f"Não consegui confirmar o vídeo direto ({resolve_diag}). {fb_diag}"
+            _record_verification("tocar_video_youtube_fallback", False, reason_fb, fallback_url)
+            if ok_fb:
+                return SystemCommandResult(
+                    True,
+                    "youtube",
+                    f"Deu errado abrir o vídeo direto de '{query}', mas abri a página de busca no navegador. Motivo: {resolve_diag}",
+                )
+            return SystemCommandResult(True, "youtube", f"Deu errado: {reason_fb}")
+
+    return None
+
+
+def _finalize_command_result(action: str, res: SystemCommandResult) -> SystemCommandResult:
+    """Registra automaticamente sucesso ou falha com motivo para qualquer comando tratado."""
+    if not res.handled or res.requires_confirmation:
+        return res
+    msg = (res.message or "").strip()
+    low_msg = msg.lower()
+    is_failure = (
+        low_msg.startswith("nao consegui")
+        or low_msg.startswith("não consegui")
+        or low_msg.startswith("nao encontrei")
+        or low_msg.startswith("não encontrei")
+        or low_msg.startswith("erro ao")
+        or "não está disponível" in low_msg
+        or "nao esta disponivel" in low_msg
+        or "não é de texto simples" in low_msg
+        or low_msg.startswith("deu errado")
+    )
+    if is_failure:
+        _record_verification(action, False, msg or "Falha sem detalhe adicional.", msg)
+        if not low_msg.startswith("deu errado"):
+            return SystemCommandResult(
+                handled=res.handled,
+                kind=res.kind,
+                message=f"Deu errado: {msg}",
+                requires_confirmation=res.requires_confirmation,
+                pending_action=res.pending_action,
+            )
+        return res
+
+    _record_verification(action, True, msg or "Ação concluída.", msg)
+    return res
+
+
 def handle_system_command(text: str) -> SystemCommandResult:
     raw = (text or "").strip()
     low_raw = raw.lower()
     low = _norm(raw)
     if not low:
         return SystemCommandResult(False, "none", "")
+
+    if re.search(
+        r"\b(?:por\s*que|porque|qual\s+o\s+motivo|o\s+que)\b.*\b(?:deu\s+errado|falhou|erro|nao\s+abriu|nao\s+funcionou)\b",
+        low,
+    ):
+        st = get_last_action_status()
+        if st["ok"] is None:
+            return SystemCommandResult(True, "none", "Ainda não registrei nenhuma ação verificada nesta sessão.")
+        if st["ok"]:
+            return SystemCommandResult(True, "none", f"A última ação ({st['action']}) deu certo. {st['reason']}")
+        return SystemCommandResult(True, "none", f"Deu errado na ação ({st['action']}): {st['reason']}")
+
 
     # 1. Lixeira: esvaziar exige confirmação explícita
     if ("esvaziar" in low or "esvazia" in low) and "lixeira" in low:
@@ -584,8 +808,8 @@ def handle_system_command(text: str) -> SystemCommandResult:
         if fpath:
             ok, out = _run_cmd(["gio", "trash", str(fpath)])
             if ok:
-                return SystemCommandResult(True, "trash", f"Movi {fpath.name} para a lixeira.")
-            return SystemCommandResult(True, "trash", f"Não consegui mover {fpath.name} para a lixeira: {out}")
+                return _finalize_command_result("trash", SystemCommandResult(True, "trash", f"Deu certo: movi {fpath.name} para a lixeira."))
+            return _finalize_command_result("trash", SystemCommandResult(True, "trash", f"Não consegui mover {fpath.name} para a lixeira: {out}"))
 
     # Confirmação obrigatória para exclusão ou desinstalação
     if any(k in low for k in ("excluir", "deletar", "apagar", "remover arquivo", "rm ", "desinstalar", "apt remove", "apt purge")):
@@ -603,77 +827,82 @@ def handle_system_command(text: str) -> SystemCommandResult:
         pct = max(0, min(150, int(vol_pct.group(1))))
         ok, _ = _run_cmd(["pactl", "set-sink-volume", "@DEFAULT_SINK@", f"{pct}%"])
         if ok:
-            return SystemCommandResult(True, "volume", f"Volume ajustado para {pct}%.")
+            return _finalize_command_result("volume", SystemCommandResult(True, "volume", f"Deu certo: volume ajustado para {pct}%."))
 
     if any(k in low for k in ("aumentar o volume", "aumenta o volume", "aumentar volume", "aumenta volume", "mais alto")) and shutil.which("pactl"):
         ok, _ = _run_cmd(["pactl", "set-sink-volume", "@DEFAULT_SINK@", "+10%"])
         if ok:
-            return SystemCommandResult(True, "volume", "Aumentei o volume em 10%.")
+            return _finalize_command_result("volume", SystemCommandResult(True, "volume", "Deu certo: aumentei o volume em 10%."))
 
     if any(k in low for k in ("baixar o volume", "baixa o volume", "diminuir o volume", "diminui o volume", "mais baixo")) and shutil.which("pactl"):
         ok, _ = _run_cmd(["pactl", "set-sink-volume", "@DEFAULT_SINK@", "-10%"])
         if ok:
-            return SystemCommandResult(True, "volume", "Baixei o volume em 10%.")
+            return _finalize_command_result("volume", SystemCommandResult(True, "volume", "Deu certo: baixei o volume em 10%."))
 
     if any(k in low for k in ("mutar", "mudo", "silenciar")) and shutil.which("pactl"):
         ok, _ = _run_cmd(["pactl", "set-sink-mute", "@DEFAULT_SINK@", "1"])
         if ok:
-            return SystemCommandResult(True, "volume", "Áudio silenciado.")
+            return _finalize_command_result("volume", SystemCommandResult(True, "volume", "Deu certo: áudio silenciado."))
 
     if any(k in low for k in ("desmutar", "tirar o mudo", "ativar som")) and shutil.which("pactl"):
         ok, _ = _run_cmd(["pactl", "set-sink-mute", "@DEFAULT_SINK@", "0"])
         if ok:
-            return SystemCommandResult(True, "volume", "Som ativado novamente.")
+            return _finalize_command_result("volume", SystemCommandResult(True, "volume", "Deu certo: som ativado novamente."))
 
     # 3. Brilho
     b_res = _handle_brightness(low)
     if b_res:
-        return b_res
+        return _finalize_command_result("brightness", b_res)
 
     # 4. Temperatura CPU, IP/rede, bateria e status do sistema/processos
     temp_res = _handle_cpu_temp(low)
     if temp_res:
-        return temp_res
+        return _finalize_command_result("cpu_temp", temp_res)
 
     net_res = _handle_network_info(low)
     if net_res:
-        return net_res
+        return _finalize_command_result("network_info", net_res)
 
     bat_res = _handle_battery_info(low)
     if bat_res:
-        return bat_res
+        return _finalize_command_result("battery_info", bat_res)
 
     st_res = _handle_system_status(low)
     if st_res:
-        return st_res
+        return _finalize_command_result("system_status", st_res)
 
     pr_res = _handle_process_check(low)
     if pr_res:
-        return pr_res
+        return _finalize_command_result("process_info", pr_res)
+
+    # 4.5. Navegação / YouTube (abrir site, pesquisar ou reproduzir vídeo)
+    yt_res = _handle_youtube(low, raw)
+    if yt_res:
+        return yt_res
 
     # 5. Controle de mídia (playerctl)
     if shutil.which("playerctl"):
         if any(k in low for k in ("pausar musica", "pausa musica", "pausar a musica", "pausa a musica", "pause")):
             ok, _ = _run_cmd(["playerctl", "pause"])
             if ok:
-                return SystemCommandResult(True, "media", "Música pausada.")
+                return _finalize_command_result("media", SystemCommandResult(True, "media", "Deu certo: música pausada."))
         if any(k in low for k in ("tocar musica", "toca musica", "continuar musica", "retomar musica", "play")):
             ok, _ = _run_cmd(["playerctl", "play"])
             if ok:
-                return SystemCommandResult(True, "media", "Retomando a reprodução.")
+                return _finalize_command_result("media", SystemCommandResult(True, "media", "Deu certo: retomando a reprodução."))
         if any(k in low for k in ("proxima musica", "pular musica", "next")):
             ok, _ = _run_cmd(["playerctl", "next"])
             if ok:
-                return SystemCommandResult(True, "media", "Passei para a próxima faixa.")
+                return _finalize_command_result("media", SystemCommandResult(True, "media", "Deu certo: passei para a próxima faixa."))
 
     # 6. Focar janela ou abrir pasta permitida / aplicativo
     foc_res = _handle_focus_window(low)
     if foc_res:
-        return foc_res
+        return _finalize_command_result("focus_window", foc_res)
 
     fld_res = _handle_open_folder(low)
     if fld_res:
-        return fld_res
+        return _finalize_command_result("open_folder", fld_res)
 
     if re.match(r"^(?:abra|abrir|abre)\s+", low):
         target = _extract_app_name(low)
@@ -690,9 +919,9 @@ def handle_system_command(text: str) -> SystemCommandResult:
         if binary and shutil.which(binary):
             try:
                 subprocess.Popen([binary], start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                return SystemCommandResult(True, "open_app", f"Abri {target or binary}.")
+                return _finalize_command_result("open_app", SystemCommandResult(True, "open_app", f"Deu certo: abri {target or binary}."))
             except Exception as exc:
-                return SystemCommandResult(True, "open_app", f"Não consegui abrir {target}: {exc}")
+                return _finalize_command_result("open_app", SystemCommandResult(True, "open_app", f"Não consegui abrir {target}: {exc}"))
 
     # 7. Fechar aplicativo
     if re.match(r"^(?:feche|fechar|fecha|encerre|encerrar)\s+", low):
@@ -708,8 +937,8 @@ def handle_system_command(text: str) -> SystemCommandResult:
         if proc_name and shutil.which("pkill"):
             ok, _ = _run_cmd(["pkill", "-f", proc_name])
             if ok:
-                return SystemCommandResult(True, "close_app", f"Fechei {target or proc_name}.")
-            return SystemCommandResult(True, "close_app", f"Não encontrei {target or proc_name} aberto no momento.")
+                return _finalize_command_result("close_app", SystemCommandResult(True, "close_app", f"Deu certo: fechei {target or proc_name}."))
+            return _finalize_command_result("close_app", SystemCommandResult(True, "close_app", f"Não encontrei {target or proc_name} aberto no momento."))
 
     # 8. Ler / avaliar arquivo local em pastas permitidas
     if any(k in low for k in ("leia", "ler", "resuma", "resumir", "avalie", "avaliar", "mostre o conteudo", "mostra o arquivo")):
@@ -717,9 +946,9 @@ def handle_system_command(text: str) -> SystemCommandResult:
         if fpath:
             try:
                 if fpath.suffix.lower() not in TEXT_EXTS:
-                    return SystemCommandResult(True, "read_file", f"O arquivo {fpath.name} não é de texto simples suportado para leitura direta.")
-                return SystemCommandResult(True, "read_file", _evaluate_file_locally(fpath, low))
+                    return _finalize_command_result("read_file", SystemCommandResult(True, "read_file", f"O arquivo {fpath.name} não é de texto simples suportado para leitura direta."))
+                return _finalize_command_result("read_file", SystemCommandResult(True, "read_file", f"Deu certo: {_evaluate_file_locally(fpath, low)}"))
             except Exception as exc:
-                return SystemCommandResult(True, "read_file", f"Erro ao ler {fpath.name}: {exc}")
+                return _finalize_command_result("read_file", SystemCommandResult(True, "read_file", f"Erro ao ler {fpath.name}: {exc}"))
 
     return SystemCommandResult(False, "none", "")
