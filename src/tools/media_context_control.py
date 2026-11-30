@@ -150,6 +150,50 @@ def get_active_window_info() -> dict[str, str]:
     return {"window_id": "", "title": ""}
 
 
+def list_open_windows(max_items: int = 15) -> list[dict[str, str]]:
+    """Lista janelas visíveis da sessão via xdotool ou wmctrl."""
+    windows: list[dict[str, str]] = []
+    seen_titles: set[str] = set()
+
+    if shutil.which("xdotool"):
+        ok_s, out, _ = _run(["xdotool", "search", "--onlyvisible", "--name", ""])
+        if ok_s and out:
+            for raw_id in out.splitlines():
+                wid = raw_id.strip()
+                if not wid:
+                    continue
+                ok_t, title, _ = _run(["xdotool", "getwindowname", wid])
+                clean_title = (title or "").strip()
+                if not clean_title or clean_title in seen_titles:
+                    continue
+                seen_titles.add(clean_title)
+                windows.append({"window_id": wid, "title": clean_title})
+                if len(windows) >= max_items:
+                    break
+
+    if not windows and shutil.which("wmctrl"):
+        ok_l, out, _ = _run(["wmctrl", "-l"])
+        if ok_l and out:
+            for line in out.splitlines():
+                parts = line.split(None, 3)
+                if len(parts) < 4:
+                    continue
+                wid, _, _, title = parts
+                clean_title = title.strip()
+                if not clean_title or clean_title in seen_titles:
+                    continue
+                seen_titles.add(clean_title)
+                windows.append({"window_id": wid, "title": clean_title})
+                if len(windows) >= max_items:
+                    break
+
+    if windows:
+        _record_status("context", "open_windows", True, f"{len(windows)} janelas")
+    else:
+        _record_status("context", "open_windows", False, "nenhuma_janela_ou_ferramenta_indisponivel")
+    return windows
+
+
 def read_clipboard_text(max_chars: int = 800) -> str:
     """Lê texto atual da área de transferência (Wayland ou X11)."""
     candidates: list[list[str]] = []

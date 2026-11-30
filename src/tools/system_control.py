@@ -1152,6 +1152,105 @@ def _handle_browser_intent(low: str, raw: str) -> SystemCommandResult | None:
     return None
 
 
+def _handle_window_overview_intent(low: str) -> SystemCommandResult | None:
+    """Informa janelas abertas na sessão, janela ativa ou abas abertas via CDP."""
+    wants_tabs = any(
+        k in low
+        for k in (
+            "quais abas",
+            "listar abas",
+            "abas abertas",
+            "abas do navegador",
+            "abas do chrome",
+        )
+    )
+    if wants_tabs:
+        try:
+            from src.tools.browser_cdp_bridge import list_cdp_tabs
+
+            tabs = [
+                t for t in list_cdp_tabs()
+                if t.get("type") == "page" and (t.get("title") or t.get("url"))
+            ]
+            if not tabs:
+                return _finalize_command_result(
+                    "browser_tabs",
+                    SystemCommandResult(True, "browser_tabs", "Não encontrei abas abertas via CDP no navegador agora."),
+                )
+            titles = [str(t.get("title") or t.get("url") or "sem título").strip() for t in tabs[:8]]
+            msg = f"Abas abertas no navegador ({len(tabs)}): " + "; ".join(titles) + "."
+            return _finalize_command_result("browser_tabs", SystemCommandResult(True, "browser_tabs", msg))
+        except Exception as exc:
+            return _finalize_command_result(
+                "browser_tabs",
+                SystemCommandResult(True, "browser_tabs", f"Não consegui consultar as abas agora: {exc}"),
+            )
+
+    wants_active_only = any(
+        k in low
+        for k in (
+            "qual janela esta ativa",
+            "que janela esta ativa",
+            "janela ativa agora",
+            "qual tela esta ativa",
+        )
+    )
+    wants_open_windows = wants_active_only or any(
+        k in low
+        for k in (
+            "quais janelas",
+            "janelas abertas",
+            "o que esta aberto na tela",
+            "o que esta aberto no pc",
+            "o que esta aberto no computador",
+            "quais telas estao abertas",
+            "listar janelas",
+        )
+    )
+    if not wants_open_windows:
+        return None
+
+    try:
+        from src.tools.media_context_control import get_active_window_info, list_open_windows
+
+        active = get_active_window_info()
+        active_title = str(active.get("title") or "").strip()
+
+        if wants_active_only:
+            if active_title:
+                return _finalize_command_result(
+                    "window_info",
+                    SystemCommandResult(True, "window_info", f"A janela ativa agora é: {active_title}."),
+                )
+            return _finalize_command_result(
+                "window_info",
+                SystemCommandResult(True, "window_info", "Não consegui identificar a janela ativa no momento."),
+            )
+
+        wins = list_open_windows(max_items=12)
+        if not wins and not active_title:
+            return _finalize_command_result(
+                "window_info",
+                SystemCommandResult(True, "window_info", "Não encontrei janelas visíveis listadas no momento."),
+            )
+
+        titles = [w["title"] for w in wins if w.get("title")]
+        parts: list[str] = []
+        if active_title:
+            parts.append(f"Janela ativa: {active_title}")
+        if titles:
+            parts.append(f"Janelas abertas ({len(titles)}): " + "; ".join(titles))
+        return _finalize_command_result(
+            "window_info",
+            SystemCommandResult(True, "window_info", ". ".join(parts) + "."),
+        )
+    except Exception as exc:
+        return _finalize_command_result(
+            "window_info",
+            SystemCommandResult(True, "window_info", f"Não consegui consultar as janelas agora: {exc}"),
+        )
+
+
 def handle_system_command(text: str) -> SystemCommandResult:
     raw = (text or "").strip()
     low_raw = raw.lower()
@@ -1268,6 +1367,11 @@ def handle_system_command(text: str) -> SystemCommandResult:
     b_intent = _handle_browser_intent(low, raw)
     if b_intent:
         return b_intent
+
+    # 4.3. Visão geral de janelas abertas na sessão, janela ativa ou abas CDP
+    w_intent = _handle_window_overview_intent(low)
+    if w_intent:
+        return w_intent
 
     # 4.5. Navegação / YouTube (abrir site, pesquisar ou reproduzir vídeo)
     yt_res = _handle_youtube(low, raw)
