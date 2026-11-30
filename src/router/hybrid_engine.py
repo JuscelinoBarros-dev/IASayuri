@@ -48,7 +48,7 @@ DEFAULT_LOCAL_MODEL = os.getenv("SAYURI_LOCAL_MODEL", "huihui_ai/qwen3-abliterat
 DEFAULT_OLLAMA_URL = os.getenv("SAYURI_OLLAMA_URL", "http://127.0.0.1:11434").rstrip("/")
 DEFAULT_OLLAMA_TIMEOUT = float(os.getenv("SAYURI_OLLAMA_TIMEOUT", "35"))
 DEFAULT_GENAI_TIMEOUT_MS = int(os.getenv("SAYURI_GENAI_TIMEOUT_MS", "18000"))
-DEFAULT_LOCAL_NUM_PREDICT = int(os.getenv("SAYURI_LOCAL_NUM_PREDICT", "96"))
+DEFAULT_LOCAL_NUM_PREDICT = int(os.getenv("SAYURI_LOCAL_NUM_PREDICT", "160"))
 DEFAULT_LOCAL_NUM_THREADS = int(os.getenv("SAYURI_OLLAMA_NUM_THREADS", "0"))
 DEFAULT_LOCAL_NUM_CTX = int(os.getenv("SAYURI_LOCAL_NUM_CTX", "1024"))
 DEFAULT_LOCAL_TEMP = float(os.getenv("SAYURI_LOCAL_TEMP", "0.72"))
@@ -223,15 +223,45 @@ def _norm_emo(raw: str | None, txt: str, fallback_emo: EmocaoTipo = "neutra") ->
     return fallback_emo if fallback_emo in VALID_EMOCOES else "neutra"
 
 
+def _trim_to_sentence_boundary(text: str, max_chars: int = 360) -> str:
+    s = (text or "").strip()
+    if not s:
+        return ""
+    if len(s) > max_chars:
+        window = s[:max_chars]
+        last_punct = max(window.rfind("."), window.rfind("!"), window.rfind("?"))
+        if last_punct >= 40:
+            return window[: last_punct + 1].strip()
+        last_space = window.rfind(" ")
+        return (window[:last_space] if last_space >= 20 else window).strip()
+
+    if s[-1] not in ".!?…\"\'”":
+        last_punct = max(s.rfind("."), s.rfind("!"), s.rfind("?"))
+        if last_punct >= 30 and (len(s) - last_punct) <= 90:
+            return s[: last_punct + 1].strip()
+        last_space = s.rfind(" ")
+        if last_space >= 20:
+            return s[:last_space].strip()
+    return s
+
+
 def _clean_resp(txt: str) -> str:
     s = re.sub(r"<think>.*?</think>", "", txt or "", flags=re.DOTALL | re.IGNORECASE).strip()
+    s = re.sub(
+        r"^\s*(?:mensagem\s+de\s+sayuri|sayuri)\s*(?:\([^)]*\)|\[[^\]]*\])?\s*:\s*",
+        "",
+        s,
+        flags=re.IGNORECASE,
+    )
+    s = re.sub(r"^\s*(?:\([^)]{1,80}\)|\*[^*]{1,80}\*)\s*:?\s*", "", s)
     s = re.sub(
         r"\b(modelo de linguagem|algoritmo|token|tokens|prompt de sistema|abliterated)\b",
         "",
         s,
         flags=re.IGNORECASE,
     )
-    return re.sub(r"[ \t]{2,}", " ", s).strip()
+    s = re.sub(r"[ \t]{2,}", " ", s).strip()
+    return _trim_to_sentence_boundary(s)
 
 
 def _parse_payload(raw: str, fallback_emo: EmocaoTipo = "neutra") -> tuple[EmocaoTipo, str]:
