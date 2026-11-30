@@ -12,11 +12,13 @@ from .cognition_dynamics import (
     SayuriCognitiveController,
     clamp,
 )
+from .situated_agency import SituatedAgencyController
 from .system_cognition_bridge import make_system_tools
 
 _LOCK = threading.Lock()
 _CONTROLLER: SayuriCognitiveController | None = None
 _STORE: CognitionMemoryStore | None = None
+_SITUATED: SituatedAgencyController | None = None
 
 _SYSTEM_INTENT_RE = re.compile(
     r"\b("
@@ -84,6 +86,27 @@ def get_cognitive_controller(project_root: Path | None = None) -> SayuriCognitiv
         return _CONTROLLER
 
 
+def get_situated_agency() -> SituatedAgencyController:
+    global _SITUATED
+    with _LOCK:
+        if _SITUATED is None:
+            _SITUATED = SituatedAgencyController(speech_cooldown_seconds=180)
+        return _SITUATED
+
+
+def _apply_safe_affect_delta(ctrl: SayuriCognitiveController, delta: dict[str, float]) -> None:
+    if not delta:
+        return
+    try:
+        state = getattr(ctrl.engine, "state", None)
+        if state is None:
+            return
+        for k, v in delta.items():
+            if hasattr(state, k) and isinstance(getattr(state, k), (int, float)):
+                cur = float(getattr(state, k))
+                setattr(state, k, clamp(round(cur + float(v), 4), 0.0, 1.0))
+    except Exception:
+        pass
 
 
 def _recent_error_episodes(store: CognitionMemoryStore, topic: str, limit: int = 2) -> list[str]:
@@ -126,6 +149,18 @@ def prepare_cognition_guidance(user_message: str) -> tuple[str, dict[str, Any]]:
             )
             policy = ctrl.engine.derive_policy(topic=topic)
 
+        situated_directive = ""
+        situated_used = False
+        try:
+            agency = get_situated_agency()
+            situated_directive, affect_delta = agency.build_turn_directive(user_prompt=user_message)
+            if affect_delta:
+                _apply_safe_affect_delta(ctrl, affect_delta)
+            situated_used = bool(situated_directive)
+        except Exception:
+            situated_directive = ""
+            situated_used = False
+
         rules = ctrl.memory.get_rules_for_topic(topic)
         consolidated = [r["rule_text"] for r in rules if r.get("status") == "consolidated"][:3]
 
@@ -148,6 +183,8 @@ def prepare_cognition_guidance(user_message: str) -> tuple[str, dict[str, Any]]:
         err_notes = _recent_error_episodes(ctrl.memory, topic, limit=2)
         if err_notes:
             lines.append("- falhas recentes registradas: " + " | ".join(err_notes))
+        if situated_directive:
+            lines.append(situated_directive)
 
         meta = {
             "topic": topic,
@@ -156,6 +193,7 @@ def prepare_cognition_guidance(user_message: str) -> tuple[str, dict[str, Any]]:
             "verbosity": policy.verbosity,
             "candor_level": policy.candor_level,
             "cog_executed": exec_summary is not None,
+            "situated_used": situated_used,
         }
         has_useful_signal = (
             exec_summary is not None
@@ -163,12 +201,13 @@ def prepare_cognition_guidance(user_message: str) -> tuple[str, dict[str, Any]]:
             or bool(err_notes)
             or policy.probe_first
             or policy.stance != "collaborative_direct"
+            or situated_used
         )
         if not has_useful_signal:
             return "", meta
         return "\n".join(lines), meta
     except Exception:
-        return "", {"topic": "general", "cog_executed": False}
+        return "", {"topic": "general", "cog_executed": False, "situated_used": False}
 
 
 def record_turn_outcome(
