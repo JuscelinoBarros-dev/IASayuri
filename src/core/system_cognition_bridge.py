@@ -8,7 +8,10 @@ _SRC_DIR = Path(__file__).resolve().parents[1]
 if str(_SRC_DIR) not in sys.path:
     sys.path.insert(0, str(_SRC_DIR))
 
-from tools.system_control import get_last_action_status, handle_system_command
+from tools.system_control import get_last_action_status, get_last_web_navigation, handle_system_command
+from tools.browser_cdp_bridge import get_last_cdp_status
+from tools.media_context_control import get_last_media_context_status
+from tools.web_search import get_last_web_search
 
 
 def make_system_tools() -> dict[str, Any]:
@@ -16,13 +19,19 @@ def make_system_tools() -> dict[str, Any]:
 
     def probe_state(topic: str, goal: str) -> dict[str, Any]:
         last = get_last_action_status() or {}
-        has_last_error = last.get("ok") is False
+        last_nav = get_last_web_navigation() or {}
+        last_search = get_last_web_search() or {}
+        has_last_error = (last.get("ok") is False) or (last_nav.get("verified") is False)
         return {
             "ok": True,
             "verified": True,
             "topic": topic,
             "goal": goal,
             "last_action_status": last,
+            "last_web_navigation": last_nav,
+            "last_web_search": last_search,
+            "last_media_context": get_last_media_context_status() or {},
+            "last_cdp": get_last_cdp_status() or {},
             "prior_failure_detected": has_last_error,
         }
 

@@ -583,6 +583,173 @@ def get_last_action_status() -> dict[str, object]:
     return dict(_LAST_ACTION_STATUS)
 
 
+_LAST_WEB_NAVIGATION: dict[str, object] = {
+    "kind": "nenhuma",
+    "stage": "sem_registro",
+    "target": "",
+    "url": "",
+    "verified": None,
+    "reason": "Nenhuma navegação verificada foi registrada ainda.",
+    "diag": "",
+}
+
+
+def _record_web_navigation(
+    kind: str,
+    stage: str,
+    target: str,
+    url: str,
+    verified: bool,
+    reason: str,
+    diag: str = "",
+) -> None:
+    _LAST_WEB_NAVIGATION["kind"] = kind
+    _LAST_WEB_NAVIGATION["stage"] = stage
+    _LAST_WEB_NAVIGATION["target"] = target
+    _LAST_WEB_NAVIGATION["url"] = url
+    _LAST_WEB_NAVIGATION["verified"] = verified
+    _LAST_WEB_NAVIGATION["reason"] = reason
+    _LAST_WEB_NAVIGATION["diag"] = diag
+
+
+def get_last_web_navigation() -> dict[str, object]:
+    """Retorna o último estado interno de navegação/YouTube/aba."""
+    return dict(_LAST_WEB_NAVIGATION)
+
+
+def _mute_browser_sink_inputs(mute: bool) -> tuple[bool, str]:
+    """Silencia ou reativa streams de áudio do navegador via pactl."""
+    pactl_bin = shutil.which("pactl")
+    if not pactl_bin:
+        return False, "pactl não disponível para inspecionar streams de áudio do navegador."
+
+    env = os.environ.copy()
+    env.setdefault("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")
+    try:
+        proc_list = subprocess.run(
+            [pactl_bin, "list", "sink-inputs"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            env=env,
+        )
+        ok_list, out = (proc_list.returncode == 0), (proc_list.stdout or "")
+    except Exception as exc:
+        return False, f"Falha ao executar pactl list sink-inputs: {exc}"
+    if not ok_list or not out:
+        return False, "Falha ao listar sink-inputs no pactl."
+
+    browser_tokens = ("chrome", "chromium", "firefox", "brave", "vivaldi", "opera", "edge")
+    current_id: str | None = None
+    matched_ids: list[str] = []
+    matched_is_browser = False
+
+    for line in out.splitlines():
+        m_idx = re.match(r"^\s*Sink Input #(\d+)", line)
+        if m_idx:
+            current_id = m_idx.group(1)
+            matched_is_browser = False
+            continue
+        if current_id and any(tok in line.lower() for tok in browser_tokens):
+            matched_is_browser = True
+        if current_id and matched_is_browser and current_id not in matched_ids:
+            matched_ids.append(current_id)
+
+    if not matched_ids:
+        return False, "Nenhum stream de áudio de navegador encontrado nos sink-inputs ativos."
+
+    flag = "1" if mute else "0"
+    applied = 0
+    for sid in matched_ids:
+        try:
+            proc_m = subprocess.run(
+                [pactl_bin, "set-sink-input-mute", sid, flag],
+                capture_output=True,
+                text=True,
+                timeout=5,
+                env=env,
+            )
+            ok_m = proc_m.returncode == 0
+        except Exception:
+            ok_m = False
+        if ok_m:
+            applied += 1
+
+    if applied > 0:
+        estado = "silenciado" if mute else "reativado"
+        return True, f"Áudio do navegador ({applied} stream(s)) {estado} via pactl."
+    return False, "Não foi possível alterar o mute nos sink-inputs do navegador."
+
+
+def _handle_browser_tab(low: str, raw: str) -> SystemCommandResult | None:
+    """Trata ações em aba (ex.: silenciar/dessilenciar aba) com registro interno."""
+    if "aba" not in low and "tab" not in low:
+        return None
+
+    unmute = any(
+        k in low
+        for k in (
+            "desmutar aba",
+            "tirar o mudo da aba",
+            "ativar som da aba",
+            "desilenciar aba",
+            "desmuta a aba",
+            "tira o mudo da aba",
+        )
+    )
+    mute = any(
+        k in low
+        for k in (
+            "silenciar aba",
+            "mutar aba",
+            "mudo na aba",
+            "colocar aba no mudo",
+            "silencia a aba",
+            "muta a aba",
+        )
+    )
+    if not (mute or unmute):
+        return None
+
+    target_mute = not unmute
+    m_tab = re.search(r"\b(?:aba|tab)\s+(?:d[aeo]\s+|do\s+)?(.+)$", low)
+    tab_hint = (m_tab.group(1).strip() if m_tab else "ativa") or "ativa"
+
+    focus_diag = ""
+    if tab_hint not in ("ativa", "atual", "essa", "esta", "mesma"):
+        if shutil.which("wmctrl"):
+            ok_w, _ = _run_cmd(["wmctrl", "-a", tab_hint])
+            focus_diag = f"wmctrl({'ok' if ok_w else 'no-match'}:{tab_hint})"
+        elif shutil.which("xdotool"):
+            ok_s, ids = _run_cmd(["xdotool", "search", "--onlyvisible", "--name", tab_hint])
+            wids = [x.strip() for x in (ids or "").splitlines() if x.strip()]
+            if wids:
+                ok_a, _ = _run_cmd(["xdotool", "windowactivate", wids[-1]])
+                focus_diag = f"xdotool({'ok' if ok_a else 'fail'}:{tab_hint})"
+            else:
+                focus_diag = f"xdotool(no-match:{tab_hint})"
+
+    ok_audio, audio_diag = _mute_browser_sink_inputs(target_mute)
+    diag_full = " | ".join(p for p in (focus_diag, audio_diag) if p)
+    action_name = "silenciar_aba" if target_mute else "dessilenciar_aba"
+
+    _record_web_navigation(
+        kind="browser_tab",
+        stage="verified_stream_mute" if ok_audio else "unverified_tab_mute",
+        target=tab_hint,
+        url="",
+        verified=ok_audio,
+        reason=audio_diag,
+        diag=diag_full,
+    )
+    _record_verification(action_name, ok_audio, diag_full, tab_hint)
+
+    if ok_audio:
+        msg = "Deu certo: aba silenciada." if target_mute else "Deu certo: som da aba reativado."
+        return SystemCommandResult(True, "browser_tab", msg)
+    return SystemCommandResult(True, "browser_tab", f"Não consegui confirmar o silenciamento da aba: {audio_diag}")
+
+
 def _open_url_in_browser(url: str, new_window: bool = True) -> tuple[bool, str]:
     """Abre a URL (preferencialmente em nova janela) e verifica se não houve erro imediato."""
     import time
@@ -681,6 +848,7 @@ def _handle_youtube(low: str, raw: str) -> SystemCommandResult | None:
     if re.match(r"^(?:por favor[, ]+)?(?:abr[ai]|abrir|acess[ae]|acessar|entr[ae]|entrar)\s+(?:o\s+|no\s+)?youtube\s*$", low):
         ok, diag = _open_url_in_browser("https://www.youtube.com")
         _record_verification("abrir_youtube", ok, diag, "https://www.youtube.com")
+        _record_web_navigation("youtube", "home_opened" if ok else "home_failed", "youtube", "https://www.youtube.com", ok, diag, diag)
         if ok:
             return SystemCommandResult(True, "youtube", f"Deu certo: abri o YouTube no navegador. ({diag})")
         return SystemCommandResult(True, "youtube", f"Deu errado ao abrir o YouTube: {diag}")
@@ -700,6 +868,7 @@ def _handle_youtube(low: str, raw: str) -> SystemCommandResult | None:
             url = f"https://www.youtube.com/results?search_query={urllib.parse.quote_plus(query)}"
             ok, diag = _open_url_in_browser(url)
             _record_verification("buscar_youtube", ok, diag, query)
+            _record_web_navigation("youtube", "search_opened" if ok else "search_failed", query, url, ok, diag, diag)
             if ok:
                 return SystemCommandResult(True, "youtube", f"Deu certo: abri a busca por '{query}' no YouTube.")
             return SystemCommandResult(True, "youtube", f"Deu errado ao buscar '{query}' no YouTube: {diag}")
@@ -721,6 +890,7 @@ def _handle_youtube(low: str, raw: str) -> SystemCommandResult | None:
                 ok, open_diag = _open_url_in_browser(video_url)
                 diag_full = f"{resolve_diag} {open_diag}".strip()
                 _record_verification("tocar_video_youtube", ok, diag_full, video_url)
+                _record_web_navigation("youtube", "video_opened" if ok else "video_open_failed", query, video_url, ok, diag_full, diag_full)
                 if ok:
                     return SystemCommandResult(True, "youtube", f"Deu certo: encontrei e abri '{query}' no YouTube.")
                 return SystemCommandResult(True, "youtube", f"Deu errado ao abrir o vídeo '{query}': {open_diag}")
@@ -729,6 +899,7 @@ def _handle_youtube(low: str, raw: str) -> SystemCommandResult | None:
             ok_fb, fb_diag = _open_url_in_browser(fallback_url)
             reason_fb = f"Não consegui confirmar o vídeo direto ({resolve_diag}). {fb_diag}"
             _record_verification("tocar_video_youtube_fallback", False, reason_fb, fallback_url)
+            _record_web_navigation("youtube", "fallback_search_opened" if ok_fb else "fallback_failed", query, fallback_url, False, reason_fb, reason_fb)
             if ok_fb:
                 return SystemCommandResult(
                     True,
@@ -771,6 +942,107 @@ def _finalize_command_result(action: str, res: SystemCommandResult) -> SystemCom
 
     _record_verification(action, True, msg or "Ação concluída.", msg)
     return res
+
+
+def _handle_media_and_context(low: str, raw: str) -> SystemCommandResult | None:
+    """Conecta comandos de mídia, temporizadores, notas, vitais e contexto de tela."""
+    try:
+        from tools.media_context_control import (
+            add_timer,
+            capture_screen_ocr,
+            get_active_window_info,
+            get_system_vitals_summary,
+            media_control,
+            parse_duration_seconds,
+            read_clipboard_text,
+            save_quick_note,
+            window_action,
+        )
+    except Exception:
+        return None
+
+    if "aba" not in low and "tab" not in low:
+        if any(k in low for k in ("pausar musica", "pausa a musica", "pausar midia", "pausar reprodução", "pausar reproducao")):
+            r = media_control("pause")
+            return SystemCommandResult(r.handled, r.kind, r.message)
+        if any(k in low for k in ("retomar musica", "retoma a musica", "continuar tocando", "despausar")):
+            r = media_control("play")
+            return SystemCommandResult(r.handled, r.kind, r.message)
+        if any(k in low for k in ("proxima musica", "próxima música", "proxima faixa", "próxima faixa", "pular faixa")):
+            r = media_control("next")
+            return SystemCommandResult(r.handled, r.kind, r.message)
+        if any(k in low for k in ("musica anterior", "música anterior", "faixa anterior", "voltar faixa")):
+            r = media_control("previous")
+            return SystemCommandResult(r.handled, r.kind, r.message)
+        if any(k in low for k in ("avancar 10 segundos", "avançar 10 segundos", "pular 10 segundos")):
+            r = media_control("forward_10")
+            return SystemCommandResult(r.handled, r.kind, r.message)
+        if any(k in low for k in ("voltar 10 segundos", "retroceder 10 segundos")):
+            r = media_control("rewind_10")
+            return SystemCommandResult(r.handled, r.kind, r.message)
+        if any(k in low for k in ("o que esta tocando", "o que está tocando", "qual musica esta tocando", "qual música está tocando")):
+            r = media_control("now_playing")
+            return SystemCommandResult(r.handled, r.kind, r.message)
+
+    if any(k in low for k in ("temporizador", "cronometro", "cronômetro", "me avisa em", "me lembra em")):
+        sec = parse_duration_seconds(low)
+        if sec:
+            label_match = re.search(r"(?:para|de)\s+(.+)$", raw.strip(), flags=re.IGNORECASE)
+            label = label_match.group(1).strip() if label_match else "temporizador"
+            entry = add_timer(sec, label)
+            return SystemCommandResult(True, "timer", f"Temporizador #{entry['id']} criado para {sec}s ({entry['label']}).")
+
+    m_note = re.search(r"^(?:anota(?:r)?|nota rapida|nota rápida|salva uma nota)[:\s]+(.+)$", raw.strip(), flags=re.IGNORECASE)
+    if m_note:
+        saved = save_quick_note(m_note.group(1).strip())
+        return SystemCommandResult(True, "quick_note", f"Nota salva em {saved.name}.")
+
+    if any(k in low for k in ("status do sistema", "uso de ram", "memoria ram", "memória ram", "espaco em disco", "espaço em disco")):
+        summary = get_system_vitals_summary()
+        return SystemCommandResult(True, "system_vitals", f"Status atual: {summary}.")
+
+    if any(k in low for k in ("qual janela esta ativa", "qual janela está ativa", "janela ativa")):
+        win = get_active_window_info()
+        title = win.get("title") or "desconhecida"
+        return SystemCommandResult(True, "window_info", f"Janela ativa: {title}.")
+
+    if any(k in low for k in ("o que eu copiei", "ler clipboard", "area de transferencia", "área de transferência")):
+        clip = read_clipboard_text()
+        if clip:
+            return SystemCommandResult(True, "clipboard_info", f"Área de transferência: {clip}")
+        return SystemCommandResult(True, "clipboard_info", "Não encontrei texto na área de transferência.")
+
+    if any(k in low for k in ("ler a tela", "ocr da tela", "o que tem na tela")):
+        ocr_txt = capture_screen_ocr()
+        if ocr_txt:
+            return SystemCommandResult(True, "screen_ocr", f"Texto lido na tela: {ocr_txt}")
+        return SystemCommandResult(True, "screen_ocr", "Não consegui ler texto da tela via OCR.")
+
+    if any(k in low for k in ("fechar aba atual", "fecha a aba atual", "fechar essa aba", "fecha essa aba")):
+        r = window_action("close_tab")
+        return SystemCommandResult(r.handled, r.kind, r.message)
+
+    if any(k in low for k in ("minimizar janela", "minimiza a janela")):
+        r = window_action("minimize_window")
+        return SystemCommandResult(r.handled, r.kind, r.message)
+
+    if any(k in low for k in ("pular anuncio", "pular anúncio", "pular propaganda", "skip ad")):
+        try:
+            from tools.browser_cdp_bridge import skip_youtube_ad_if_present
+            r_cdp = skip_youtube_ad_if_present(wait_seconds=6.0)
+            return SystemCommandResult(True, "cdp_skip_ad", r_cdp.message)
+        except Exception as exc:
+            return SystemCommandResult(True, "cdp_skip_ad", f"Falha ao usar ponte CDP: {exc}")
+
+    if any(k in low for k in ("ler pagina atual", "ler página atual", "resumir pagina atual", "resumir página atual")):
+        try:
+            from tools.browser_cdp_bridge import get_active_page_summary
+            r_page = get_active_page_summary()
+            return SystemCommandResult(True, "cdp_page_summary", r_page.message)
+        except Exception as exc:
+            return SystemCommandResult(True, "cdp_page_summary", f"Falha ao ler página via CDP: {exc}")
+
+    return None
 
 
 def handle_system_command(text: str) -> SystemCommandResult:
@@ -820,6 +1092,16 @@ def handle_system_command(text: str) -> SystemCommandResult:
             requires_confirmation=True,
             pending_action=raw,
         )
+
+    # 1.9. Ações internas de aba do navegador (ex.: silenciar/dessilenciar aba)
+    tab_res = _handle_browser_tab(low, raw)
+    if tab_res:
+        return tab_res
+
+    # 1.95. Mídia granular, temporizadores, notas, vitais e contexto de tela
+    mc_res = _handle_media_and_context(low, raw)
+    if mc_res:
+        return mc_res
 
     # 2. Volume do sistema (pactl)
     vol_pct = re.search(r"(?:volume|som)\s+(?:em|para|a)?\s*(\d{1,3})\s*%?", low)

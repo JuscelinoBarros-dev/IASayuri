@@ -1,0 +1,185 @@
+from __future__ import annotations
+
+import json
+import os
+import re
+import time
+import urllib.error
+import urllib.request
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Any
+
+
+@dataclass
+class CdpActionResult:
+    ok: bool
+    action: str
+    message: str
+    data: dict[str, Any] | None = None
+
+
+_LAST_CDP_STATUS: dict[str, Any] = {
+    "action": "none",
+    "ok": None,
+    "endpoint": "",
+    "detail": "",
+    "timestamp": "",
+}
+
+
+def _record_cdp(action: str, ok: bool, endpoint: str, detail: str) -> None:
+    _LAST_CDP_STATUS.update(
+        {
+            "action": action,
+            "ok": ok,
+            "endpoint": endpoint,
+            "detail": detail,
+            "timestamp": datetime.now().isoformat(timespec="seconds"),
+        }
+    )
+
+
+def get_last_cdp_status() -> dict[str, Any]:
+    """Retorna o último estado da ponte CDP com o navegador."""
+    return dict(_LAST_CDP_STATUS)
+
+
+def _cdp_base_url() -> str:
+    port = (os.getenv("SAYURI_CDP_PORT") or "9222").strip()
+    host = (os.getenv("SAYURI_CDP_HOST") or "127.0.0.1").strip()
+    return f"http://{host}:{port}"
+
+
+def list_cdp_tabs(timeout: float = 2.0) -> list[dict[str, Any]]:
+    """Lista abas/targets disponíveis no endpoint CDP do navegador."""
+    base = _cdp_base_url()
+    url = f"{base}/json/list"
+    try:
+        with urllib.request.urlopen(url, timeout=timeout) as resp:
+            raw = resp.read().decode("utf-8", errors="ignore")
+            items = json.loads(raw)
+            tabs = [t for t in items if isinstance(t, dict) and t.get("type") == "page"]
+            _record_cdp("list_tabs", True, base, f"{len(tabs)} aba(s)")
+            return tabs
+    except urllib.error.URLError as exc:
+        _record_cdp("list_tabs", False, base, f"CDP indisponível: {exc.reason}")
+        return []
+    except Exception as exc:
+        _record_cdp("list_tabs", False, base, f"{type(exc).__name__}:{exc}")
+        return []
+
+
+def _eval_js_via_ws(ws_url: str, expression: str, timeout: float = 3.0) -> tuple[bool, Any, str]:
+    """Avalia expressão JavaScript via WebSocket CDP quando websocket-client está instalado."""
+    try:
+        import websocket  # type: ignore
+    except Exception:
+        return False, None, "websocket-client não instalado no ambiente"
+
+    ws = None
+    try:
+        ws = websocket.create_connection(ws_url, timeout=timeout)
+        payload = json.dumps(
+            {
+                "id": 1,
+                "method": "Runtime.evaluate",
+                "params": {"expression": expression, "returnByValue": True},
+            }
+        )
+        ws.send(payload)
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            msg = ws.recv()
+            data = json.loads(msg)
+            if data.get("id") == 1:
+                res = data.get("result", {}).get("result", {})
+                if "value" in res:
+                    return True, res["value"], "ok"
+                return True, None, "sem valor de retorno"
+        return False, None, "timeout aguardando resposta CDP"
+    except Exception as exc:
+        return False, None, f"{type(exc).__name__}:{exc}"
+    finally:
+        if ws is not None:
+            try:
+                ws.close()
+            except Exception:
+                pass
+
+
+def get_active_page_summary(max_chars: int = 800) -> CdpActionResult:
+    """Lê título, URL e texto visível resumido da primeira aba/página CDP."""
+    tabs = list_cdp_tabs()
+    if not tabs:
+        return CdpActionResult(False, "page_summary", "Nenhuma aba acessível via CDP (porta 9222).")
+
+    target = tabs[0]
+    title = str(target.get("title") or "")
+    url = str(target.get("url") or "")
+    ws_url = str(target.get("webSocketDebuggerUrl") or "")
+
+    if not ws_url:
+        _record_cdp("page_summary", True, _cdp_base_url(), f"metadados: {title}")
+        return CdpActionResult(True, "page_summary", f"Aba ativa: {title} ({url}).", {"title": title, "url": url})
+
+    js_expr = "(document.body && document.body.innerText ? document.body.innerText : '').replace(/\\s+/g, ' ').trim().slice(0, 1200)"
+    ok_js, val, reason = _eval_js_via_ws(ws_url, js_expr)
+    if ok_js and isinstance(val, str) and val.strip():
+        clean = re.sub(r"\s+", " ", val).strip()[:max_chars]
+        _record_cdp("page_summary", True, _cdp_base_url(), f"{len(clean)} chars em {title[:40]}")
+        return CdpActionResult(True, "page_summary", f"{title}: {clean}", {"title": title, "url": url, "text": clean})
+
+    _record_cdp("page_summary", False, _cdp_base_url(), reason)
+    return CdpActionResult(False, "page_summary", f"Aba {title} encontrada, mas sem leitura DOM: {reason}.", {"title": title, "url": url})
+
+
+def skip_youtube_ad_if_present(wait_seconds: float = 6.0) -> CdpActionResult:
+    """Verifica/aguarda brevemente e clica em 'Pular anúncio' no YouTube via CDP."""
+    tabs = list_cdp_tabs()
+    yt_tabs = [t for t in tabs if "youtube.com" in str(t.get("url") or "").lower()]
+    if not yt_tabs:
+        _record_cdp("skip_ad", False, _cdp_base_url(), "nenhuma aba do YouTube via CDP")
+        return CdpActionResult(False, "skip_ad", "Não encontrei aba do YouTube conectada via CDP.")
+
+    ws_url = str(yt_tabs[0].get("webSocketDebuggerUrl") or "")
+    if not ws_url:
+        _record_cdp("skip_ad", False, _cdp_base_url(), "sem webSocketDebuggerUrl na aba do YouTube")
+        return CdpActionResult(False, "skip_ad", "Aba do YouTube sem canal WebSocket CDP disponível.")
+
+    check_and_click_js = """
+(() => {
+  const btns = Array.from(document.querySelectorAll('button, [role="button"]'));
+  const skipBtn = btns.find((b) => {
+    const txt = ((b.innerText || b.textContent || '') + ' ' + (b.getAttribute('aria-label') || '')).toLowerCase();
+    const visible = b.offsetParent !== null;
+    return visible && (txt.includes('pular anúncio') || txt.includes('pular anuncio') || txt.includes('skip ad') || txt.includes('skip ads'));
+  });
+  const adShowing = !!document.querySelector('.ad-showing, .ytp-ad-player-overlay, .ytp-ad-module');
+  if (skipBtn) {
+    skipBtn.click();
+    return { status: 'clicked', adShowing };
+  }
+  return { status: adShowing ? 'ad_playing_no_button' : 'no_ad_button', adShowing };
+})()
+"""
+
+    deadline = time.monotonic() + max(0.5, float(wait_seconds))
+    last_info: dict[str, Any] = {}
+    while time.monotonic() < deadline:
+        ok_js, val, reason = _eval_js_via_ws(ws_url, check_and_click_js, timeout=2.5)
+        if not ok_js:
+            _record_cdp("skip_ad", False, _cdp_base_url(), reason)
+            return CdpActionResult(False, "skip_ad", f"Falha ao inspecionar player do YouTube: {reason}.")
+        if isinstance(val, dict):
+            last_info = val
+            if val.get("status") == "clicked":
+                _record_cdp("skip_ad", True, _cdp_base_url(), "botão de pular anúncio clicado")
+                return CdpActionResult(True, "skip_ad", "Cliquei em pular anúncio no YouTube.", val)
+        time.sleep(0.5)
+
+    status = str(last_info.get("status") or "timeout")
+    _record_cdp("skip_ad", False, _cdp_base_url(), f"não clicado ({status})")
+    if status == "ad_playing_no_button":
+        return CdpActionResult(False, "skip_ad", "Há anúncio tocando, mas o botão de pular ainda não apareceu.", last_info)
+    return CdpActionResult(False, "skip_ad", "Não encontrei botão visível de pular anúncio no momento.", last_info)
