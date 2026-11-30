@@ -257,13 +257,13 @@ class PersonalityObservationFilter:
         tone = "neutra"
 
         if obs.category == "support_alert":
-            affective_delta = {"tension": 0.12, "confidence": 0.05}
+            affective_delta = {"valence": -0.05, "arousal": 0.08}
             tone = "determinada"
         elif affinity >= 0.4:
-            affective_delta = {"attunement": 0.12, "confidence": 0.06}
+            affective_delta = {"valence": 0.06, "arousal": 0.04}
             tone = "charmosa"
         elif affinity <= -0.2:
-            affective_delta = {"attunement": -0.05}
+            affective_delta = {"valence": -0.04, "arousal": -0.02}
             tone = "neutra"
 
         speakable = relevance >= 0.55 and affinity > -0.25

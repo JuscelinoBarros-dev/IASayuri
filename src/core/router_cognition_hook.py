@@ -26,7 +26,8 @@ _SYSTEM_INTENT_RE = re.compile(
     r"aumente|aumentar|diminua|diminuir|abaixe|abaixar|mudo|mutar|desmutar|"
     r"volume|brilho|janela|minimizar|maximizar|focar|leia|ler|resuma|resumir|"
     r"verificar|verifique|status|checar|cheque|estado|processo|processos|"
-    r"servico|serviço|servicos|serviços|rede|disco|memoria|memória|cpu"
+    r"servico|serviço|servicos|serviços|rede|disco|cpu|"
+    r"(?:uso\s+de\s+|consumo\s+de\s+|liberar\s+|limpar\s+|mem[óo]ria\s+ram|ram\s+e\s+)mem[óo]ria"
     r")\b",
     re.IGNORECASE,
 )
