@@ -327,3 +327,52 @@ def control_active_video(action: str, delta_seconds: float = 10.0) -> CdpActionR
     res = CdpActionResult(is_ok, f"video_{action}", reason, "")
     _record_cdp(f"video_{action}", is_ok, endpoint, reason)
     return res
+def focus_cdp_tab(query: str = "", index: int | None = None, timeout: float = 2.5) -> CdpActionResult:
+    """Ativa/foca uma aba do Chrome via CDP por índice (1-based) ou título/URL."""
+    endpoint = _cdp_base_url()
+    tabs = [t for t in list_cdp_tabs(timeout=timeout) if t.get("type") == "page"]
+    if not tabs:
+        res = CdpActionResult(False, "focus_tab", "nenhuma_aba_cdp", "")
+        _record_cdp("focus_tab", False, endpoint, res.detail)
+        return res
+
+    target = None
+    if index is not None:
+        if 1 <= index <= len(tabs):
+            target = tabs[index - 1]
+        else:
+            res = CdpActionResult(False, "focus_tab", f"indice_fora_do_intervalo(1..{len(tabs)})", "")
+            _record_cdp("focus_tab", False, endpoint, res.detail)
+            return res
+    else:
+        q = (query or "").strip().lower()
+        if q:
+            for t in tabs:
+                title = str(t.get("title") or "").lower()
+                url = str(t.get("url") or "").lower()
+                if q in title or q in url:
+                    target = t
+                    break
+        if target is None:
+            res = CdpActionResult(False, "focus_tab", "aba_nao_encontrada", "")
+            _record_cdp("focus_tab", False, endpoint, res.detail)
+            return res
+
+    tab_id = str(target.get("id") or "").strip()
+    if not tab_id:
+        res = CdpActionResult(False, "focus_tab", "sem_id_aba", "")
+        _record_cdp("focus_tab", False, endpoint, res.detail)
+        return res
+
+    activate_url = f"{endpoint}/json/activate/{urllib.parse.quote(tab_id, safe='')}"
+    try:
+        with urllib.request.urlopen(activate_url, timeout=timeout) as resp:
+            _ = resp.read()
+        title_label = str(target.get("title") or target.get("url") or tab_id).strip()
+        res = CdpActionResult(True, "focus_tab", "ok", title_label)
+        _record_cdp("focus_tab", True, endpoint, title_label[:80])
+        return res
+    except Exception as exc:
+        res = CdpActionResult(False, "focus_tab", f"falha_activate:{exc}", "")
+        _record_cdp("focus_tab", False, endpoint, res.detail)
+        return res

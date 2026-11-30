@@ -1152,6 +1152,50 @@ def _handle_browser_intent(low: str, raw: str) -> SystemCommandResult | None:
     return None
 
 
+def _handle_focus_cdp_tab_intent(low: str, raw: str) -> SystemCommandResult | None:
+    """Foca uma aba aberta no Chrome via CDP pelo índice (1-based) ou título/URL."""
+    if not re.search(r"\b(?:focar|foca|ativar|ativa|ir\s+para|mudar\s+para|trocar\s+para)\b.*\baba\b", low):
+        return None
+
+    num_match = re.search(r"\baba\s*(?:n[uú]mero\s*)?(\d+)\b", low) or re.search(
+        r"\b(?:focar|foca|ativar|ativa|ir\s+para|mudar\s+para|trocar\s+para)\s+(?:a\s+)?(\d+)(?:ª|a)?\s+aba\b",
+        low,
+    )
+    tab_index: int | None = int(num_match.group(1)) if num_match else None
+
+    query = ""
+    if tab_index is None:
+        m_title = re.search(
+            r"\baba\s+(?:do|da|de|no|na|com\s+titulo\s+|chamada\s+)?(.+)$",
+            low,
+        )
+        if m_title:
+            query = m_title.group(1).strip(" .!?")
+            for stop in (" no chrome", " no navegador", " do chrome", " do navegador"):
+                if query.endswith(stop):
+                    query = query[: -len(stop)].strip()
+
+    try:
+        from src.tools.browser_cdp_bridge import focus_cdp_tab
+
+        res = focus_cdp_tab(query=query, index=tab_index)
+        if res.ok:
+            label = res.summary or (f"aba {tab_index}" if tab_index is not None else query)
+            return _finalize_command_result(
+                "focus_cdp_tab",
+                SystemCommandResult(True, "focus_cdp_tab", f"Deu certo: foquei a aba {label}."),
+            )
+        return _finalize_command_result(
+            "focus_cdp_tab",
+            SystemCommandResult(True, "focus_cdp_tab", f"Não consegui focar a aba ({res.detail})."),
+        )
+    except Exception as exc:
+        return _finalize_command_result(
+            "focus_cdp_tab",
+            SystemCommandResult(True, "focus_cdp_tab", f"Falha ao focar aba no navegador: {exc}"),
+        )
+
+
 def _handle_window_overview_intent(low: str) -> SystemCommandResult | None:
     """Informa janelas abertas na sessão, janela ativa ou abas abertas via CDP."""
     wants_tabs = any(
@@ -1367,6 +1411,11 @@ def handle_system_command(text: str) -> SystemCommandResult:
     b_intent = _handle_browser_intent(low, raw)
     if b_intent:
         return b_intent
+
+    # 4.25. Focar aba do Chrome via CDP por índice ou título
+    f_tab = _handle_focus_cdp_tab_intent(low, raw)
+    if f_tab:
+        return f_tab
 
     # 4.3. Visão geral de janelas abertas na sessão, janela ativa ou abas CDP
     w_intent = _handle_window_overview_intent(low)
