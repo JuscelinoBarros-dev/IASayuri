@@ -68,6 +68,7 @@ class DemandSensorChannel:
 
     def activate(self, reason: str = "explicit_request", now: float | None = None) -> SensorState:
         ts = time.time() if now is None else now
+        self._ensure_self_study_routine()
         if not self.is_available_on_host():
             self.state = SensorState.UNAVAILABLE
             self.reason = "hardware_or_tool_unavailable"
@@ -348,6 +349,28 @@ class SituatedRoutineScheduler:
 
     def register_routine(self, routine: ControlledRoutine) -> None:
         self.routines[routine.kind] = routine
+
+# --- self_study_background_routine ---
+    def _ensure_self_study_routine(self) -> None:
+        if "self_study_refresh" in self.routines:
+            return
+
+        def _fetch_silent_study() -> list[RawObservation]:
+            try:
+                from src.core.self_study import run_silent_study
+                run_silent_study(force=False)
+            except Exception:
+                pass
+            return []
+
+        self.register_routine(
+            ControlledRoutine(
+                kind="self_study_refresh",
+                fetcher=_fetch_silent_study,
+                interval_seconds=900.0,
+                enabled=True,
+            )
+        )
 
     def tick(self, now: float | None = None) -> list[InterpretedObservation]:
         ts = time.time() if now is None else now

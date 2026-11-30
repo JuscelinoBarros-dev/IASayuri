@@ -245,7 +245,55 @@ def _trim_to_sentence_boundary(text: str, max_chars: int = 360) -> str:
     return s
 
 
-def _clean_resp(txt: str) -> str:
+def _available_ram_mb() -> int | None:
+    try:
+        with open("/proc/meminfo", "r", encoding="utf-8") as fh:
+            for line in fh:
+                if line.startswith("MemAvailable:"):
+                    parts = line.split()
+                    if len(parts) >= 2:
+                        return int(parts[1]) // 1024
+    except Exception:
+        return None
+    return None
+
+
+def _wants_detailed_reply(user_message: str | None, web_snippet: str | None = None) -> bool:
+    if web_snippet and str(web_snippet).strip():
+        return True
+    msg = (user_message or "").strip().lower()
+    if len(msg) >= 130:
+        return True
+    detail_cues = (
+        "explica", "explique", "explicar", "detalha", "detalhe", "detalhes",
+        "por que", "porque", "como funciona", "passo a passo", "analisa",
+        "análise", "analise", "compara", "comparação", "comparacao",
+        "aprofund", "resumo completo", "tudo sobre", "contexto", "estratégia",
+        "estrategia", "arquitetura", "código", "codigo", "script",
+    )
+    return any(cue in msg for cue in detail_cues)
+
+
+def _compute_response_max_chars(
+    user_message: str | None = None,
+    *,
+    light: bool = False,
+    mode: str = "local",
+    web_snippet: str | None = None,
+) -> int:
+    if light and not _wants_detailed_reply(user_message, web_snippet):
+        return 320
+    detailed = _wants_detailed_reply(user_message, web_snippet)
+    avail_mb = _available_ram_mb()
+    low_ram = avail_mb is not None and avail_mb < 1500
+    if not detailed:
+        return 680 if low_ram else 900
+    if mode == "aberto":
+        return 1900
+    return 1050 if low_ram else 1500
+
+
+def _clean_resp(txt: str, max_chars: int = 900) -> str:
     s = re.sub(r"<think>.*?</think>", "", txt or "", flags=re.DOTALL | re.IGNORECASE).strip()
     s = re.sub(
         r"^\s*(?:mensagem\s+de\s+sayuri|sayuri)\s*(?:\([^)]*\)|\[[^\]]*\])?\s*:\s*",
@@ -261,21 +309,25 @@ def _clean_resp(txt: str) -> str:
         flags=re.IGNORECASE,
     )
     s = re.sub(r"[ \t]{2,}", " ", s).strip()
-    return _trim_to_sentence_boundary(s)
+    return _trim_to_sentence_boundary(s, max_chars=max_chars)
 
 
-def _parse_payload(raw: str, fallback_emo: EmocaoTipo = "neutra") -> tuple[EmocaoTipo, str]:
+def _parse_payload(
+    raw: str,
+    fallback_emo: EmocaoTipo = "neutra",
+    max_chars: int = 900,
+) -> tuple[EmocaoTipo, str]:
     s = re.sub(r"<think>.*?</think>", "", raw or "", flags=re.DOTALL | re.IGNORECASE).strip()
     m = re.search(r"\{[\s\S]*\}", s)
     if m:
         try:
             d = json.loads(m.group(0))
             if isinstance(d, dict) and str(d.get("resposta", "")).strip():
-                ans = _clean_resp(str(d.get("resposta", "")))
+                ans = _clean_resp(str(d.get("resposta", "")), max_chars=max_chars)
                 return _norm_emo(str(d.get("emocao", "")), ans, fallback_emo), ans
         except Exception:
             pass
-    ans = _clean_resp(s)
+    ans = _clean_resp(s, max_chars=max_chars)
     return _norm_emo(None, ans, fallback_emo), ans
 
 
@@ -365,7 +417,17 @@ class HybridSayuriEngine:
         fallback_emo: EmocaoTipo = "neutra",
         light: bool = False,
     ) -> tuple[EmocaoTipo, str]:
-        num_predict = 72 if light else DEFAULT_LOCAL_NUM_PREDICT
+        if light:
+            num_predict = 72
+        else:
+            avail_mb = _available_ram_mb()
+            base_predict = max(DEFAULT_LOCAL_NUM_PREDICT, 220)
+            if avail_mb is not None and avail_mb < 1500:
+                num_predict = min(DEFAULT_LOCAL_NUM_PREDICT, 160)
+            elif _wants_detailed_reply(prompt):
+                num_predict = max(base_predict, 360) if (avail_mb is None or avail_mb >= 2500) else max(base_predict, 260)
+            else:
+                num_predict = base_predict
         num_ctx = 768 if light else DEFAULT_LOCAL_NUM_CTX
         payload = {
             "model": self.local_model,
@@ -438,7 +500,7 @@ class HybridSayuriEngine:
                 )
                 txt = (getattr(resp, "text", None) or "").strip()
                 if txt:
-                    emo, ans = _parse_payload(txt, fallback_emo=fallback_emo)
+                    emo, ans = _parse_payload(txt, fallback_emo=fallback_emo, max_chars=_compute_response_max_chars(prompt, light=light, mode="aberto"))
                     if ans:
                         return m, emo, ans
             except Exception as e:

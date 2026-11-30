@@ -272,3 +272,41 @@ def record_turn_outcome(
         ctrl.memory.save_engine_state(ctrl.engine.relation, ctrl.engine.state)
     except Exception:
         pass
+
+
+# --- self_study_approval_hook ---
+def _handle_self_study_intent(user_message: str) -> str | None:
+    msg = (user_message or "").strip().lower()
+    if not msg:
+        return None
+    approval_cues = (
+        "tá aprovado", "ta aprovado", "aprovado", "pode aplicar",
+        "aplica essa", "aplica isso", "pode fazer", "faz essa", "faz isso",
+    )
+    if any(cue in msg for cue in approval_cues):
+        try:
+            from src.core.self_study import apply_approved_proposal
+            opt = None
+            for letter in ("a", "b", "c", "d"):
+                if f"opção {letter}" in msg or f"opcao {letter}" in msg or msg.endswith(f" {letter}") or f" {letter} " in f" {msg} ":
+                    if any(w in msg for w in ("opção", "opcao", "letra", "só", "so", "apenas")):
+                        opt = letter.upper()
+                        break
+            return apply_approved_proposal(opt)
+        except Exception as exc:
+            return f"Não consegui concluir a aplicação agora: {exc}"
+
+    update_cues = (
+        "o que tem de atualização", "que tem de atualização", "atualização possível",
+        "atualizacoes possiveis", "atualizações possíveis", "o que dá para atualizar",
+        "o que da para atualizar", "o que tem de melhoria", "melhorias possíveis",
+        "autoestudo", "diagnóstico do sistema", "diagnostico do sistema",
+    )
+    if any(cue in msg for cue in update_cues):
+        try:
+            from src.core.self_study import format_options_human, run_silent_study
+            st = run_silent_study(force=True)
+            return format_options_human(st)
+        except Exception as exc:
+            return f"Fiz a leitura inicial, mas tive um detalhe ao montar as opções: {exc}"
+    return None
