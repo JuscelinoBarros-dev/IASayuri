@@ -183,3 +183,147 @@ def skip_youtube_ad_if_present(wait_seconds: float = 6.0) -> CdpActionResult:
     if status == "ad_playing_no_button":
         return CdpActionResult(False, "skip_ad", "Há anúncio tocando, mas o botão de pular ainda não apareceu.", last_info)
     return CdpActionResult(False, "skip_ad", "Não encontrei botão visível de pular anúncio no momento.", last_info)
+def read_active_article_text(max_chars: int = 2200) -> CdpActionResult:
+    """Extrai o texto principal da aba ativa no Chrome via CDP sem clicar na página."""
+    endpoint = _cdp_base_url()
+    tabs = list_cdp_tabs()
+    target = next((t for t in tabs if t.get("type") == "page" and t.get("webSocketDebuggerUrl")), None)
+    if not target:
+        res = CdpActionResult(False, "read_article", "nenhuma_aba_cdp", "")
+        _record_cdp("read_article", False, endpoint, res.detail)
+        return res
+
+    js = f"""
+    (() => {{
+      const title = document.title || "";
+      const url = location.href || "";
+      const container = document.querySelector("article")
+        || document.querySelector("main")
+        || document.querySelector("[role='main']")
+        || document.body;
+      const blocks = Array.from(container ? container.querySelectorAll("h1, h2, h3, p") : []);
+      const seen = new Set();
+      const lines = [];
+      for (const el of blocks) {{
+        const txt = (el.innerText || el.textContent || "").replace(/\\s+/g, " ").trim();
+        if (txt.length < 35) continue;
+        if (seen.has(txt)) continue;
+        seen.add(txt);
+        lines.push(txt);
+      }}
+      const bodyText = lines.join("\n\n").slice(0, {int(max_chars)});
+      return JSON.stringify({{ title, url, text: bodyText }});
+    }})()
+    """
+    ok, val, err = _eval_js_via_ws(str(target["webSocketDebuggerUrl"]), js, timeout=4.0)
+    if not ok or not val:
+        res = CdpActionResult(False, "read_article", err or "falha_js_cdp", "")
+        _record_cdp("read_article", False, endpoint, res.detail)
+        return res
+
+    import json
+    try:
+        payload = json.loads(str(val))
+    except Exception:
+        payload = {"title": target.get("title", ""), "url": target.get("url", ""), "text": str(val)[:max_chars]}
+
+    text = str(payload.get("text") or "").strip()
+    title = str(payload.get("title") or target.get("title") or "página").strip()
+    if not text:
+        res = CdpActionResult(False, "read_article", "sem_texto_artigo", "")
+        _record_cdp("read_article", False, endpoint, res.detail)
+        return res
+
+    summary = f"{title}: {text}"
+    res = CdpActionResult(True, "read_article", "ok", summary[:max_chars])
+    _record_cdp("read_article", True, endpoint, f"len={len(summary)}")
+    return res
+
+
+def control_active_video(action: str, delta_seconds: float = 10.0) -> CdpActionResult:
+    """Controla o elemento <video> da aba ativa no Chrome via CDP."""
+    endpoint = _cdp_base_url()
+    tabs = list_cdp_tabs()
+    target = next((t for t in tabs if t.get("type") == "page" and t.get("webSocketDebuggerUrl")), None)
+    if not target:
+        res = CdpActionResult(False, f"video_{action}", "nenhuma_aba_cdp", "")
+        _record_cdp(f"video_{action}", False, endpoint, res.detail)
+        return res
+
+    js = f"""
+    (() => {{
+      const act = {action!r};
+      const delta = {float(delta_seconds)};
+      const v = Array.from(document.querySelectorAll("video")).find(el => el.readyState >= 1 || el.duration > 0)
+        || document.querySelector("video");
+      if (!v) return JSON.stringify({{ ok: false, reason: "sem_video" }});
+
+      if (act === "pause") {{
+        v.pause();
+        return JSON.stringify({{ ok: true, reason: "paused" }});
+      }}
+      if (act === "play") {{
+        const p = v.play();
+        if (p && typeof p.catch === "function") p.catch(() => {{}});
+        return JSON.stringify({{ ok: true, reason: "playing" }});
+      }}
+      if (act === "toggle") {{
+        if (v.paused) {{
+          const p = v.play();
+          if (p && typeof p.catch === "function") p.catch(() => {{}});
+          return JSON.stringify({{ ok: true, reason: "playing" }});
+        }}
+        v.pause();
+        return JSON.stringify({{ ok: true, reason: "paused" }});
+      }}
+      if (act === "mute") {{
+        v.muted = true;
+        return JSON.stringify({{ ok: true, reason: "muted" }});
+      }}
+      if (act === "unmute") {{
+        v.muted = false;
+        return JSON.stringify({{ ok: true, reason: "unmuted" }});
+      }}
+      if (act === "seek_forward") {{
+        const maxT = Number.isFinite(v.duration) && v.duration > 0 ? v.duration : (v.currentTime + delta);
+        v.currentTime = Math.min(maxT, (v.currentTime || 0) + delta);
+        return JSON.stringify({{ ok: true, reason: "seek_forward" }});
+      }}
+      if (act === "seek_backward") {{
+        v.currentTime = Math.max(0, (v.currentTime || 0) - delta);
+        return JSON.stringify({{ ok: true, reason: "seek_backward" }});
+      }}
+      if (act === "fullscreen") {{
+        const host = v.closest("video, .html5-video-player, [class*='player']") || v;
+        if (!document.fullscreenElement && host.requestFullscreen) {{
+          const rf = host.requestFullscreen();
+          if (rf && typeof rf.catch === "function") rf.catch(() => {{}});
+          return JSON.stringify({{ ok: true, reason: "fullscreen_on" }});
+        }}
+        if (document.fullscreenElement && document.exitFullscreen) {{
+          const ef = document.exitFullscreen();
+          if (ef && typeof ef.catch === "function") ef.catch(() => {{}});
+          return JSON.stringify({{ ok: true, reason: "fullscreen_off" }});
+        }}
+        return JSON.stringify({{ ok: false, reason: "fullscreen_indisponivel" }});
+      }}
+      return JSON.stringify({{ ok: false, reason: "acao_desconhecida" }});
+    }})()
+    """
+    ok, val, err = _eval_js_via_ws(str(target["webSocketDebuggerUrl"]), js, timeout=3.0)
+    if not ok or not val:
+        res = CdpActionResult(False, f"video_{action}", err or "falha_js_cdp", "")
+        _record_cdp(f"video_{action}", False, endpoint, res.detail)
+        return res
+
+    import json
+    try:
+        data = json.loads(str(val))
+    except Exception:
+        data = {"ok": False, "reason": "resposta_invalida"}
+
+    is_ok = bool(data.get("ok"))
+    reason = str(data.get("reason") or "")
+    res = CdpActionResult(is_ok, f"video_{action}", reason, "")
+    _record_cdp(f"video_{action}", is_ok, endpoint, reason)
+    return res

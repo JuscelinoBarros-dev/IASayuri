@@ -1045,6 +1045,113 @@ def _handle_media_and_context(low: str, raw: str) -> SystemCommandResult | None:
     return None
 
 
+def _handle_browser_intent(low: str, raw: str) -> SystemCommandResult | None:
+    """Distingue intenções de leitura de matéria e controle de vídeo na aba ativa via CDP."""
+    if _find_file_path(raw) is not None:
+        return None
+
+    wants_article = any(
+        k in low
+        for k in (
+            "ler materia",
+            "le a materia",
+            "leia a materia",
+            "resumir materia",
+            "resume a materia",
+            "ler artigo",
+            "le o artigo",
+            "leia o artigo",
+            "resumir artigo",
+            "resume o artigo",
+            "o que diz essa materia",
+            "o que diz esse artigo",
+            "ler pagina atual",
+            "ler essa pagina",
+            "resumir essa pagina",
+            "resumir pagina atual",
+        )
+    )
+    if wants_article:
+        try:
+            from src.tools.browser_cdp_bridge import get_active_page_summary, read_active_article_text
+
+            use_full = any(k in low for k in ("materia", "artigo", "le a", "leia", "ler ", "o que diz"))
+            res = read_active_article_text(max_chars=2200) if use_full else get_active_page_summary(max_chars=900)
+            if res.ok and res.summary:
+                return _finalize_command_result(
+                    "browser_read",
+                    SystemCommandResult(True, "browser_read", res.summary),
+                )
+            return _finalize_command_result(
+                "browser_read",
+                SystemCommandResult(True, "browser_read", f"Não consegui ler a página no navegador agora ({res.detail})."),
+            )
+        except Exception as exc:
+            return _finalize_command_result(
+                "browser_read",
+                SystemCommandResult(True, "browser_read", f"Falha ao ler no navegador: {exc}"),
+            )
+
+    if any(k in low for k in ("pular anuncio", "pula anuncio", "skip ad")):
+        try:
+            from src.tools.browser_cdp_bridge import skip_youtube_ad_if_present
+
+            res = skip_youtube_ad_if_present(wait_seconds=4.0)
+            if res.ok:
+                return _finalize_command_result("browser_video", SystemCommandResult(True, "browser_video", "Deu certo: pulei o anúncio."))
+            return _finalize_command_result("browser_video", SystemCommandResult(True, "browser_video", f"Não consegui pular anúncio agora ({res.detail})."))
+        except Exception as exc:
+            return _finalize_command_result("browser_video", SystemCommandResult(True, "browser_video", f"Falha ao tentar pular anúncio: {exc}"))
+
+    video_action: str | None = None
+    if any(k in low for k in ("pausar video", "pausa video", "parar video", "para video")):
+        video_action = "pause"
+    elif any(k in low for k in ("continuar video", "tocar video", "toca video", "retomar video")):
+        video_action = "play"
+    elif any(k in low for k in ("mutar video", "silenciar video")):
+        video_action = "mute"
+    elif any(k in low for k in ("desmutar video", "ativar som do video")):
+        video_action = "unmute"
+    elif "tela cheia" in low:
+        video_action = "fullscreen"
+    elif any(k in low for k in ("avancar video", "adiantar video", "avanca video", "adianta video")):
+        video_action = "seek_forward"
+    elif any(k in low for k in ("voltar video", "volta video", "retroceder video")):
+        video_action = "seek_backward"
+
+    if video_action:
+        try:
+            from src.tools.browser_cdp_bridge import control_active_video
+
+            res = control_active_video(video_action, delta_seconds=10.0)
+            msgs = {
+                "paused": "Deu certo: pausei o vídeo.",
+                "playing": "Deu certo: retomei o vídeo.",
+                "muted": "Deu certo: silencie o vídeo.",
+                "unmuted": "Deu certo: ativei o som do vídeo.",
+                "fullscreen_on": "Deu certo: coloquei o vídeo em tela cheia.",
+                "fullscreen_off": "Deu certo: saí da tela cheia.",
+                "seek_forward": "Deu certo: avancei o vídeo em 10 segundos.",
+                "seek_backward": "Deu certo: voltei o vídeo em 10 segundos.",
+            }
+            if res.ok:
+                return _finalize_command_result(
+                    "browser_video",
+                    SystemCommandResult(True, "browser_video", msgs.get(res.detail, "Deu certo: comando de vídeo executado.")),
+                )
+            return _finalize_command_result(
+                "browser_video",
+                SystemCommandResult(True, "browser_video", f"Não consegui controlar o vídeo agora ({res.detail})."),
+            )
+        except Exception as exc:
+            return _finalize_command_result(
+                "browser_video",
+                SystemCommandResult(True, "browser_video", f"Falha ao controlar o vídeo: {exc}"),
+            )
+
+    return None
+
+
 def handle_system_command(text: str) -> SystemCommandResult:
     raw = (text or "").strip()
     low_raw = raw.lower()
@@ -1156,6 +1263,11 @@ def handle_system_command(text: str) -> SystemCommandResult:
     pr_res = _handle_process_check(low)
     if pr_res:
         return _finalize_command_result("process_info", pr_res)
+
+    # 4.2. Intenções diretas na aba ativa do navegador (leitura de matéria/página e controle de vídeo)
+    b_intent = _handle_browser_intent(low, raw)
+    if b_intent:
+        return b_intent
 
     # 4.5. Navegação / YouTube (abrir site, pesquisar ou reproduzir vídeo)
     yt_res = _handle_youtube(low, raw)
