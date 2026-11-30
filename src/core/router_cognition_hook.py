@@ -12,7 +12,13 @@ from .cognition_dynamics import (
     SayuriCognitiveController,
     clamp,
 )
-from .situated_agency import SituatedAgencyController
+from .situated_agency import (
+    ControlledRoutine,
+    RoutineKind,
+    SituatedAgencyController,
+    make_light_cinema_fetcher,
+    make_light_news_fetcher,
+)
 from .system_cognition_bridge import make_system_tools
 
 _LOCK = threading.Lock()
@@ -91,7 +97,25 @@ def get_situated_agency() -> SituatedAgencyController:
     global _SITUATED
     with _LOCK:
         if _SITUATED is None:
-            _SITUATED = SituatedAgencyController(speech_cooldown_seconds=180)
+            agency = SituatedAgencyController(speech_cooldown_seconds=180)
+            try:
+                agency.scheduler.register_routine(
+                    ControlledRoutine(
+                        kind=RoutineKind.NEWS,
+                        interval_seconds=1800,
+                        fetcher=make_light_news_fetcher(),
+                    )
+                )
+                agency.scheduler.register_routine(
+                    ControlledRoutine(
+                        kind=RoutineKind.CINEMA_RELEASES,
+                        interval_seconds=7200,
+                        fetcher=make_light_cinema_fetcher(),
+                    )
+                )
+            except Exception:
+                pass
+            _SITUATED = agency
         return _SITUATED
 
 

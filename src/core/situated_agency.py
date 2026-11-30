@@ -519,6 +519,81 @@ class SituatedAgencyController:
             return "", {}
 
 
+
+
+def _load_local_feed_observations(category_key: str, default_items: list[RawObservation]) -> list[RawObservation]:
+    """Carrega observações delimitadas de um JSON local opcional, com fallback leve."""
+    import json
+
+    root = Path(__file__).resolve().parents[2]
+    feed_file = root / "memory" / "situated_feeds.json"
+    if not feed_file.exists():
+        return list(default_items)
+    try:
+        data = json.loads(feed_file.read_text(encoding="utf-8"))
+        entries = data.get(category_key) if isinstance(data, dict) else None
+        if not isinstance(entries, list) or not entries:
+            return list(default_items)
+        out: list[RawObservation] = []
+        for item in entries[:5]:
+            if not isinstance(item, dict):
+                continue
+            title = str(item.get("title") or "").strip()
+            summary = str(item.get("summary") or "").strip()
+            if not title or not summary:
+                continue
+            tags_raw = item.get("tags") or ()
+            tags = tuple(str(t).strip() for t in tags_raw if str(t).strip())
+            out.append(
+                RawObservation(
+                    source=str(item.get("source") or f"local_feed:{category_key}"),
+                    category=str(item.get("category") or category_key),
+                    title=title,
+                    summary=summary,
+                    tags=tags,
+                )
+            )
+        return out if out else list(default_items)
+    except Exception:
+        return list(default_items)
+
+
+def make_light_news_fetcher() -> RoutineFetcher:
+    """Fetcher leve e delimitado para pautas culturais/técnicas alinhadas à Sayuri."""
+    fallback = [
+        RawObservation(
+            source="curadoria_local:news",
+            category="news",
+            title="Bastidores de gravações dos anos 70 e 90 em foco",
+            summary="Registros sobre arranjos analógicos, produção de estúdio e cena alternativa.",
+            tags=("anos 70", "anos 90", "rock clássico", "tecnologia"),
+        )
+    ]
+
+    def _fetch() -> list[RawObservation]:
+        return _load_local_feed_observations("news", fallback)
+
+    return _fetch
+
+
+def make_light_cinema_fetcher() -> RoutineFetcher:
+    """Fetcher leve e delimitado para estreias e obras de cinema."""
+    fallback = [
+        RawObservation(
+            source="curadoria_local:cinema",
+            category="cinema",
+            title="Seleção de dramas e suspenses autorais para ver com calma",
+            summary="Obras focadas em tensão psicológica, fotografia marcante e roteiro enxuto.",
+            tags=("cinema autoral", "drama", "suspense"),
+        )
+    ]
+
+    def _fetch() -> list[RawObservation]:
+        return _load_local_feed_observations("cinema", fallback)
+
+    return _fetch
+
+
 def apply_situated_cognition_safe(
     agency: SituatedAgencyController,
     user_prompt: str,
