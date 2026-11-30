@@ -78,6 +78,10 @@ class SayuriVoiceRunner:
         self._speak_fn = speak_fn
         self.alarm_manager = VoiceAlarmManager(speak_fn=speak_fn)
         self._pending_action: str | None = None
+        self._last_action_fact: str | None = None
+        self._last_action_ts: float = 0.0
+        self._env_cache_fact: str | None = None
+        self._env_cache_ts: float = 0.0
 
     @property
     def speak_fn(self) -> Callable[[str, str], None] | None:
@@ -91,6 +95,82 @@ class SayuriVoiceRunner:
 
     def _model_label(self) -> str:
         return self.engine.local_model if self.engine.mode == "local" else "genai"
+
+    def _record_action_fact(self, summary: str) -> None:
+        try:
+            clean_sum = " ".join((summary or "").split()).strip()
+            if clean_sum:
+                self._last_action_fact = clean_sum[:240]
+                self._last_action_ts = time.monotonic()
+        except Exception:
+            pass
+
+    def _build_turn_context_hint(self, utterance: str, web_snippet: str | None) -> str | None:
+        parts: list[str] = []
+        if web_snippet:
+            parts.append(web_snippet)
+        try:
+            if self._last_action_fact and (time.monotonic() - self._last_action_ts) <= 120.0:
+                low = (utterance or "").lower()
+                action_cues = (
+                    "janela", "aba", "navegador", "chrome", "youtube", "música", "musica",
+                    "tocar", "pausar", "parar", "volume", "som", "abrir", "fechar", "trocar",
+                    "modo", "local", "aberto", "alarme", "lixeira", "sistema", "comando",
+                    "fez", "abriu", "trocou", "ativou", "desativou", "funcionou", "deu certo",
+                    "isso", "aí", "ai", "mesmo", "continua",
+                )
+                if any(k in low for k in action_cues):
+                    parts.append(f"[Fato recente do sistema: {self._last_action_fact}]")
+        except Exception:
+            pass
+        env_fact = self._observe_environment_fact(utterance)
+        if env_fact:
+            parts.append(f"[Ambiente observado agora: {env_fact}]")
+        return "\n".join(parts) if parts else None
+
+    def _observe_environment_fact(self, utterance: str) -> str | None:
+        try:
+            low = (utterance or "").lower()
+            env_cues = (
+                "janela", "janelas", "tela", "aberto", "aberta", "abertas",
+                "navegador", "chrome", "terminal", "vscode", "vs code", "painel",
+                "programa", "aplicativo", "app", "vendo", "olhando", "mexendo",
+                "o que tem", "que ta", "que tá", "qual janela", "tem algo aberto",
+            )
+            if not any(k in low for k in env_cues):
+                return None
+
+            now = time.monotonic()
+            if self._env_cache_fact is not None and (now - self._env_cache_ts) <= 3.0:
+                return self._env_cache_fact
+
+            from src.tools.system_control import list_open_windows
+            wins = list_open_windows(max_items=8) or []
+            titles: list[str] = []
+            for w in wins:
+                if isinstance(w, dict):
+                    t = " ".join(str(w.get("title") or "").split()).strip()
+                else:
+                    t = " ".join(str(w or "").split()).strip()
+                if t and t not in titles:
+                    titles.append(t)
+
+            if not titles:
+                self._env_cache_fact = None
+                self._env_cache_ts = now
+                return None
+
+            active = titles[0]
+            others = titles[1:5]
+            if others:
+                fact = f"Janela ativa: {active}. Outras janelas: {'; '.join(others)}."
+            else:
+                fact = f"Janela ativa: {active}."
+            self._env_cache_fact = fact[:260]
+            self._env_cache_ts = now
+            return self._env_cache_fact
+        except Exception:
+            return None
 
     def _emit_local_reply(
         self,
@@ -152,6 +232,7 @@ class SayuriVoiceRunner:
         matched_win, win_enabled = _handle_floating_window_command(clean)
         if matched_win:
             _set_floating_avatar_enabled(win_enabled)
+            self._record_action_fact("Janela flutuante ativada." if win_enabled else "Janela flutuante desativada.")
             msg = (
                 "Certo, ativei a janela flutuante."
                 if win_enabled
@@ -166,6 +247,7 @@ class SayuriVoiceRunner:
         requested_mode = parse_mode_switch_command(clean)
         if requested_mode and requested_mode != self.engine.mode:
             self.engine.set_mode(requested_mode)
+            self._record_action_fact(f"Modo alterado para {requested_mode}.")
             msg = (
                 "Certo, mudei para o modo local com a minha base aqui na máquina."
                 if requested_mode == "local"
@@ -190,6 +272,8 @@ class SayuriVoiceRunner:
             if sys_res.requires_confirmation and sys_res.pending_action:
                 self._pending_action = sys_res.pending_action
             emo = "manhosa" if sys_res.requires_confirmation else "determinada"
+            status_txt = "aguardando confirmação" if sys_res.requires_confirmation else "concluída"
+            self._record_action_fact(f"Ação do sistema ({sys_res.kind or 'geral'}) {status_txt}: {sys_res.message}")
             return self._emit_local_reply(
                 sys_res.message,
                 emo,
@@ -200,7 +284,8 @@ class SayuriVoiceRunner:
         web_query = extract_web_search_query(clean)
         web_snippet = compact_web_summary(web_query, max_chars=200) if web_query else None
 
-        turn: TurnResult = self.engine.generate(clean, web_snippet=web_snippet)
+        effective_snippet = self._build_turn_context_hint(clean, web_snippet)
+        turn: TurnResult = self.engine.generate(clean, web_snippet=effective_snippet)
         raw_mem = (
             getattr(self, "memory_path", None)
             or getattr(getattr(self, "engine", None), "memory_path", None)
