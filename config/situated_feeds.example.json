@@ -1,0 +1,20 @@
+{
+  "news": [
+    {
+      "source": "curadoria_local:news",
+      "category": "news",
+      "title": "Restauração de fitas analógicas e álbuns clássicos dos anos 80",
+      "summary": "Estúdios independentes vêm recuperando masters originais mantendo a dinâmica de fita sem compressão excessiva.",
+      "tags": ["anos 80", "rock clássico", "música", "tecnologia"]
+    }
+  ],
+  "cinema": [
+    {
+      "source": "curadoria_local:cinema",
+      "category": "cinema",
+      "title": "Mostra de cinema autoral e suspenses psicológicos",
+      "summary": "Seleção curta de longas focados em atmosfera, diálogos contidos e reviravoltas bem construídas.",
+      "tags": ["cinema autoral", "drama", "suspense"]
+    }
+  ]
+}
