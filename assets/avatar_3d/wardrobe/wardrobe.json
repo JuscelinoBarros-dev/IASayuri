@@ -1,0 +1,30 @@
+{
+  "base_mesh_url": "/avatar3d/base/sayuri_base.glb",
+  "default_outfit": "base_only",
+  "outfits": [
+    {
+      "id": "base_only",
+      "label": "Corpo Base (Núcleo)",
+      "layers": [],
+      "mesh_url": null
+    },
+    {
+      "id": "casual",
+      "label": "Conjunto Casual",
+      "layers": ["top_casual", "bottom_casual"],
+      "mesh_url": null
+    },
+    {
+      "id": "charme",
+      "label": "Traje Charme",
+      "layers": ["vestido_charme", "acessorio_charme"],
+      "mesh_url": null
+    },
+    {
+      "id": "noturno",
+      "label": "Visual Noturno",
+      "layers": ["conjunto_noturno"],
+      "mesh_url": null
+    }
+  ]
+}

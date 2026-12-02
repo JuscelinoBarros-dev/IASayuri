@@ -251,6 +251,15 @@ HTML_TEMPLATE = """<!doctype html>
       <div class="avatar-wrap">
         <img id="avatarPng" class="avatar-png" alt="Avatar Sayuri" />
         <canvas id="avatarCanvas" width="220" height="220"></canvas>
+        <div id="avatar3dMount" style="position:absolute;inset:0;display:none;z-index:3;"></div>
+      </div>
+      <div class="row" style="width:100%;justify-content:space-between;gap:6px;">
+        <label class="row meta" style="cursor:pointer;">
+          <input type="checkbox" id="use3dStage" checked /> Cena 3D Modular
+        </label>
+        <select id="outfitSelect" style="max-width:125px;font-size:12px;">
+          <option value="base_only">Corpo Base (Núcleo)</option>
+        </select>
       </div>
       <div id="animTitle">Respiração Base</div>
       <label class="row meta" style="cursor:pointer;">
@@ -845,6 +854,91 @@ HTML_TEMPLATE = """<!doctype html>
     drawFrame();
     syncHistoryFromFile();
     setInterval(syncHistoryFromFile, 2500);
+    (async () => {
+      const mount3d = document.getElementById("avatar3dMount");
+      const use3dStage = document.getElementById("use3dStage");
+      const outfitSelect = document.getElementById("outfitSelect");
+      if (!mount3d || !use3dStage) return;
+
+      let stage3d = null;
+      try {
+        const mod = await import("/avatar3d/scene/sayuri_3d_stage.js");
+        stage3d = new mod.Sayuri3DStage(mount3d, { wardrobeUrl: "/avatar3d/wardrobe/wardrobe.json" });
+
+        const resp = await fetch("/avatar3d/wardrobe/wardrobe.json", { cache: "no-store" });
+        if (resp.ok && outfitSelect) {
+          const wData = await resp.json();
+          if (Array.isArray(wData.outfits) && wData.outfits.length) {
+            outfitSelect.innerHTML = wData.outfits
+              .map((o) => `<option value="${o.id}">${o.label}</option>`)
+              .join("");
+            outfitSelect.value = wData.default_outfit || wData.outfits[0].id;
+            stage3d.setOutfit(outfitSelect.value);
+          }
+        }
+      } catch (err) {
+        console.warn("[Sayuri3D] Fallback 2D:", err);
+        use3dStage.checked = false;
+      }
+
+      function sync3dMode() {
+        const active = Boolean(use3dStage.checked && stage3d);
+        mount3d.style.display = active ? "block" : "none";
+        if (active) {
+          avatarPng.style.display = "none";
+          canvas.style.opacity = "0";
+          stage3d.setEmotion(currentEmotion);
+        } else {
+          refreshAvatarLayer(false);
+        }
+      }
+
+      if (outfitSelect) {
+        outfitSelect.addEventListener("change", () => {
+          if (stage3d) stage3d.setOutfit(outfitSelect.value);
+        });
+      }
+      use3dStage.addEventListener("change", sync3dMode);
+
+      const origRefresh = refreshAvatarLayer;
+      refreshAvatarLayer = function(shouldFlash = false) {
+        origRefresh(shouldFlash);
+        if (use3dStage.checked && stage3d) {
+          avatarPng.style.display = "none";
+          canvas.style.opacity = "0";
+        }
+      };
+
+      const origUpdateStatus = updateStatus;
+      updateStatus = function(mode, emocao) {
+        origUpdateStatus(mode, emocao);
+        if (stage3d) stage3d.setEmotion(currentEmotion);
+      };
+
+      const origApplyAnim = applyAnim;
+      applyAnim = function(id, emotionOverride = null) {
+        origApplyAnim(id, emotionOverride);
+        if (stage3d) {
+          stage3d.setEmotion(currentEmotion);
+          stage3d.setSpeaking(id === "falar_onda");
+        }
+      };
+
+      document.addEventListener("play", (ev) => {
+        if (ev.target && ev.target.tagName === "AUDIO" && stage3d) {
+          stage3d.attachAudioElement(ev.target);
+          stage3d.setSpeaking(true);
+        }
+      }, true);
+
+      document.addEventListener("ended", (ev) => {
+        if (ev.target && ev.target.tagName === "AUDIO" && stage3d) {
+          stage3d.setSpeaking(false);
+        }
+      }, true);
+
+      sync3dMode();
+    })();
   </script>
 </body>
 </html>
@@ -948,6 +1042,30 @@ def run_panel(project_root: Path, host: str = "127.0.0.1", port: int = 7860) -> 
                     self.wfile.write(raw)
                     return
                 self._send_json({"error": "pose_not_found"}, 404)
+                return
+
+            if self.path.startswith("/avatar3d/"):
+                rel_raw = self.path.split("/avatar3d/", 1)[1].split("?", 1)[0]
+                avatar3d_root = (project_root / "assets/avatar_3d").resolve()
+                target = (avatar3d_root / rel_raw).resolve()
+                if avatar3d_root == target or avatar3d_root in target.parents:
+                    if target.exists() and target.is_file():
+                        raw = target.read_bytes()
+                        if target.suffix == ".js":
+                            ctype = "application/javascript; charset=utf-8"
+                        elif target.suffix == ".json":
+                            ctype = "application/json; charset=utf-8"
+                        elif target.suffix in (".glb", ".vrm"):
+                            ctype = "model/gltf-binary"
+                        else:
+                            ctype = mimetypes.guess_type(target.name)[0] or "application/octet-stream"
+                        self.send_response(200)
+                        self.send_header("Content-Type", ctype)
+                        self.send_header("Content-Length", str(len(raw)))
+                        self.end_headers()
+                        self.wfile.write(raw)
+                        return
+                self._send_json({"error": "avatar3d_not_found"}, 404)
                 return
 
             if self.path.startswith("/api/avatar/"):
