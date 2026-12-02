@@ -412,7 +412,7 @@ class HybridSayuriEngine:
         parts = [
             SHARED_LEGACY_DIRECTIVE,
             mode_rule,
-            f"Data/hora: {now} ({periodo}) | Última interação: {bundle.elapsed_str} | Estado anterior: {bundle.last_emotion}.",
+            f"Contexto silencioso (não verbalize data/hora nem carimbos de log): período={periodo} | última interação={bundle.elapsed_str} | estado anterior={bundle.last_emotion}. Em conversas eróticas e pornográficas ou cotidianas, responda como se espera de uma humana, use gírias sexuais diretas e vulgares quando cabíveis, seja natural e espontânea com presença, sem mencionar datas, horários ou registros do histórico, a menos que seja explicitamente perguntado.",
             'Responda em JSON válido: {"emocao": "neutra|charmosa|manhosa|determinada", "resposta": "..."}',
         ]
         if light:
