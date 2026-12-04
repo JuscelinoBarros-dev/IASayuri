@@ -1,0 +1,447 @@
+import * as THREE from "/avatar3d/vendor/three/three.module.js";
+import { GLTFLoader } from "/avatar3d/vendor/three/examples/jsm/loaders/GLTFLoader.js";
+
+const EMOTION_PRESETS = {
+  neutra: {
+    tiltX: 0.0,
+    tiltZ: 0.0,
+    headPitch: 0.0,
+    breathSpeed: 2.0,
+    accentHex: 0xcba6f7,
+    mouthBase: 0.12,
+    gestureScale: 1.0,
+  },
+  charmosa: {
+    tiltX: 0.04,
+    tiltZ: -0.06,
+    headPitch: 0.06,
+    breathSpeed: 2.4,
+    accentHex: 0xf5c2e7,
+    mouthBase: 0.22,
+    gestureScale: 1.15,
+  },
+  manhosa: {
+    tiltX: 0.07,
+    tiltZ: 0.08,
+    headPitch: 0.11,
+    breathSpeed: 1.6,
+    accentHex: 0xfab387,
+    mouthBase: 0.16,
+    gestureScale: 1.2,
+  },
+  determinada: {
+    tiltX: -0.04,
+    tiltZ: 0.0,
+    headPitch: -0.05,
+    breathSpeed: 2.8,
+    accentHex: 0x89b4fa,
+    mouthBase: 0.18,
+    gestureScale: 1.1,
+  },
+};
+
+export class Sayuri3DStage {
+  constructor(containerEl, options = {}) {
+    this.container = containerEl;
+    this.localIntimateMode = Boolean(options.localIntimateMode);
+    this.modelUrls = {
+      gotic: options.goticModelUrl || "/avatar3d/base/sayuri_base_gotic.glb",
+      base_intimate: options.baseModelUrl || "/avatar3d/base/sayuri_base.glb",
+    };
+    this.emotion = "neutra";
+    this.modelVariant = "gotic";
+    this.animId = "respiracao_base";
+    this.speaking = false;
+    this.mouthOpen = 0;
+    this.clock = new THREE.Clock();
+    this.loader = new GLTFLoader();
+    this.loadedBaseModel = null;
+    this.analyser = null;
+    this.freqData = null;
+    this.audioCtx = null;
+    this.activeGesture = null;
+    this.gestureElapsed = 0;
+    this.gestureDuration = 0;
+    this._disposed = false;
+    this._modelReqSeq = 0;
+
+    this._initScene();
+    this._buildBaseBody();
+    this.setModelVariant("gotic", { isLocalContext: this.localIntimateMode });
+    this._bindResize();
+    this._animate();
+  }
+
+  _initScene() {
+    const width = Math.max(160, this.container.clientWidth || 220);
+    const height = Math.max(160, this.container.clientHeight || 220);
+
+    this.scene = new THREE.Scene();
+    this.camera = new THREE.PerspectiveCamera(36, width / height, 0.05, 100);
+    this.camera.position.set(0, 1.12, 4.4);
+    this.camera.lookAt(0, 0.95, 0);
+
+    this.renderer = new THREE.WebGLRenderer({
+      antialias: true,
+      alpha: true,
+      powerPreference: "high-performance",
+    });
+    this.renderer.setSize(width, height);
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
+    if ("outputColorSpace" in this.renderer && THREE.SRGBColorSpace) {
+      this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    }
+    this.container.innerHTML = "";
+    this.container.appendChild(this.renderer.domElement);
+
+    const ambient = new THREE.AmbientLight(0xffffff, 1.25);
+    const keyLight = new THREE.DirectionalLight(0xf5e0dc, 1.75);
+    keyLight.position.set(1.8, 3.0, 2.5);
+    const rimLight = new THREE.DirectionalLight(0xcba6f7, 1.05);
+    rimLight.position.set(-2.0, 1.5, -1.5);
+    this.scene.add(ambient, keyLight, rimLight);
+    this.rimLight = rimLight;
+  }
+
+  _buildBaseBody() {
+    this.avatarRoot = new THREE.Group();
+    this.baseBodyGroup = new THREE.Group();
+    this.placeholderGroup = new THREE.Group();
+    this.headGroup = new THREE.Group();
+    this.headGroup.position.set(0, 1.56, 0);
+
+    const skinMat = new THREE.MeshStandardMaterial({
+      color: 0xf2cdcd,
+      roughness: 0.65,
+      metalness: 0.05,
+    });
+
+    const torso = new THREE.Mesh(new THREE.CylinderGeometry(0.21, 0.175, 0.68, 24), skinMat);
+    torso.position.set(0, 1.05, 0);
+
+    const head = new THREE.Mesh(new THREE.SphereGeometry(0.185, 24, 24), skinMat);
+    head.scale.set(0.95, 1.05, 0.95);
+
+    const eyeMat = new THREE.MeshStandardMaterial({ color: 0x1e1e2e, roughness: 0.3 });
+    const leftEye = new THREE.Mesh(new THREE.SphereGeometry(0.025, 12, 12), eyeMat);
+    leftEye.position.set(-0.062, 0.02, 0.165);
+    const rightEye = leftEye.clone();
+    rightEye.position.x = 0.062;
+
+    const mouthMat = new THREE.MeshStandardMaterial({ color: 0xd96b88, roughness: 0.4 });
+    this.mouthMesh = new THREE.Mesh(new THREE.BoxGeometry(0.062, 0.018, 0.02), mouthMat);
+    this.mouthMesh.position.set(0, -0.062, 0.17);
+
+    this.headGroup.add(head, leftEye, rightEye, this.mouthMesh);
+    this.placeholderGroup.add(torso, this.headGroup);
+    this.baseBodyGroup.add(this.placeholderGroup);
+    this.avatarRoot.add(this.baseBodyGroup);
+    this.scene.add(this.avatarRoot);
+  }
+
+  _fitModelToStage(model, targetHeight = 1.65) {
+    model.updateMatrixWorld(true);
+    const box = new THREE.Box3().setFromObject(model);
+    if (box.isEmpty()) return;
+
+    const size = new THREE.Vector3();
+    const center = new THREE.Vector3();
+    box.getSize(size);
+    box.getCenter(center);
+
+    const maxDim = Math.max(size.y, size.x * 2.2, 0.001);
+    const scale = targetHeight / maxDim;
+    model.scale.multiplyScalar(scale);
+
+    model.updateMatrixWorld(true);
+    const scaledBox = new THREE.Box3().setFromObject(model);
+    const scaledCenter = new THREE.Vector3();
+    scaledBox.getCenter(scaledCenter);
+
+    model.position.x -= scaledCenter.x;
+    model.position.z -= scaledCenter.z;
+    model.position.y -= scaledBox.min.y;
+  }
+
+  async _tryLoadBaseMesh(url) {
+    if (!url) return;
+    try {
+      const gltf = await this.loader.loadAsync(url);
+      if (!gltf || !gltf.scene || this._disposed) return;
+
+      if (this.loadedBaseModel) {
+        this.baseBodyGroup.remove(this.loadedBaseModel);
+        this.loadedBaseModel = null;
+      }
+
+      const model = gltf.scene;
+      model.name = "sayuri_base_gltf";
+      model.traverse((child) => {
+        if (child.isMesh) {
+          child.castShadow = true;
+          child.receiveShadow = true;
+          child.frustumCulled = false;
+          if (child.material) {
+            child.material.side = THREE.DoubleSide;
+            if ("metalness" in child.material && typeof child.material.metalness === "number") {
+              child.material.metalness = Math.min(child.material.metalness, 0.25);
+            }
+            if ("roughness" in child.material && typeof child.material.roughness === "number") {
+              child.material.roughness = Math.max(child.material.roughness, 0.55);
+            }
+            child.material.needsUpdate = true;
+          }
+        }
+      });
+      this._fitModelToStage(model, 1.65);
+      this._frameCameraToObject(model);
+
+      if (this.placeholderGroup) {
+        this.placeholderGroup.visible = false;
+      }
+      this.baseBodyGroup.add(model);
+      this.loadedBaseModel = model;
+      this.baseLoaded = true;
+      console.info("[Sayuri3D] Modelo base carregado:", url);
+    } catch (err) {
+      this.baseLoaded = false;
+      this.baseLoadError = err && err.message ? err.message : String(err);
+      if (this.placeholderGroup) {
+        this.placeholderGroup.visible = true;
+      }
+      console.warn("[Sayuri3D] Falha ao carregar base GLB, mantendo corpo base:", url, err);
+    }
+  }
+
+  setLocalIntimateMode(enabled) {
+    this.localIntimateMode = Boolean(enabled);
+    if (!this.localIntimateMode && this.modelVariant === "base_intimate") {
+      this.setModelVariant("gotic", { isLocalContext: false });
+    }
+  }
+
+  async setModelVariant(variantId, opts = {}) {
+    const isLocal = typeof opts.isLocalContext === "boolean" ? opts.isLocalContext : this.localIntimateMode;
+    let targetVariant = variantId === "base_intimate" ? "base_intimate" : "gotic";
+    if (targetVariant === "base_intimate" && !isLocal) {
+      console.warn("[Sayuri3D] Modelo base restrito a contexto local/intimista; mantendo modelo padrão.");
+      targetVariant = "gotic";
+    }
+    this.modelVariant = targetVariant;
+    const seq = ++this._modelReqSeq;
+    const url = this.modelUrls[targetVariant];
+    if (!url) return;
+    await this._tryLoadBaseMesh(url);
+    if (seq !== this._modelReqSeq || this._disposed) return;
+  }
+
+  setOutfit(outfitId) {
+    if (outfitId === "base_only" || outfitId === "base_intimate") {
+      this.setModelVariant("base_intimate");
+    } else {
+      this.setModelVariant("gotic");
+    }
+  }
+
+  setEmotion(emotion) {
+    this.emotion = EMOTION_PRESETS[emotion] ? emotion : "neutra";
+    const preset = EMOTION_PRESETS[this.emotion];
+    if (this.rimLight) {
+      this.rimLight.color.setHex(preset.accentHex);
+    }
+  }
+
+  setAnimationProfile(animId) {
+    this.animId = animId || "respiracao_base";
+  }
+
+  triggerGesture(gestureName = "aceno", durationSec = 1.2) {
+    this.activeGesture = gestureName || "aceno";
+    this.gestureElapsed = 0;
+    this.gestureDuration = Math.max(0.25, Number(durationSec) || 1.2);
+  }
+
+  setSpeaking(active) {
+    this.speaking = Boolean(active);
+  }
+
+  applySelfDirective(directive = {}) {
+    if (!directive || typeof directive !== "object") return;
+    if (directive.emotion) {
+      this.setEmotion(directive.emotion);
+    }
+    if (directive.modelVariant) {
+      this.setModelVariant(directive.modelVariant, { isLocalContext: Boolean(directive.localIntimateMode) });
+    } else if (directive.outfit) {
+      this.setOutfit(directive.outfit);
+    }
+    if (directive.gesture) {
+      this.triggerGesture(directive.gesture, directive.gestureDuration || 1.25);
+    }
+  }
+
+  attachAudioElement(audioEl) {
+    if (!audioEl || this.analyser) return;
+    try {
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      if (!AudioCtx) return;
+      this.audioCtx = new AudioCtx();
+      const src = this.audioCtx.createMediaElementSource(audioEl);
+      this.analyser = this.audioCtx.createAnalyser();
+      this.analyser.fftSize = 128;
+      src.connect(this.analyser);
+      this.analyser.connect(this.audioCtx.destination);
+      this.freqData = new Uint8Array(this.analyser.frequencyBinCount);
+    } catch (err) {
+      console.warn("[Sayuri3D] AudioContext indisponível para análise de fala:", err);
+      this.analyser = null;
+    }
+  }
+
+  _computeMouthLevel(elapsed) {
+    if (this.analyser && this.freqData && this.audioCtx && this.audioCtx.state === "running") {
+      this.analyser.getByteFrequencyData(this.freqData);
+      let sum = 0;
+      const bins = Math.min(20, this.freqData.length);
+      for (let i = 0; i < bins; i++) sum += this.freqData[i];
+      const norm = Math.min(1, (sum / (bins * 255)) * 2.4);
+      if (norm > 0.04) return norm;
+    }
+    if (this.speaking) {
+      return Math.max(0.15, (Math.sin(elapsed * 14.0) * 0.5 + 0.5) * 0.85);
+    }
+    return 0.05;
+  }
+
+  _computeGestureOffset(dt, preset) {
+    if (!this.activeGesture) {
+      return { yaw: 0, pitch: 0, roll: 0, hop: 0 };
+    }
+    this.gestureElapsed += dt;
+    if (this.gestureElapsed >= this.gestureDuration) {
+      this.activeGesture = null;
+      this.gestureElapsed = 0;
+      return { yaw: 0, pitch: 0, roll: 0, hop: 0 };
+    }
+    const p = this.gestureElapsed / this.gestureDuration;
+    const env = Math.sin(Math.PI * p);
+    const scale = preset.gestureScale || 1.0;
+
+    if (this.activeGesture === "aceno" || this.activeGesture === "charme") {
+      return {
+        yaw: Math.sin(p * Math.PI * 3) * 0.22 * env * scale,
+        pitch: -0.06 * env * scale,
+        roll: Math.cos(p * Math.PI * 2) * 0.12 * env * scale,
+        hop: Math.abs(Math.sin(p * Math.PI * 2)) * 0.025 * env * scale,
+      };
+    }
+    if (this.activeGesture === "confirmar" || this.activeGesture === "foco") {
+      return {
+        yaw: 0,
+        pitch: Math.sin(p * Math.PI * 4) * 0.14 * env * scale,
+        roll: 0,
+        hop: 0.015 * env * scale,
+      };
+    }
+    return {
+      yaw: Math.sin(p * Math.PI * 2) * 0.16 * env * scale,
+      pitch: Math.sin(p * Math.PI * 2) * 0.08 * env * scale,
+      roll: 0,
+      hop: 0.015 * env * scale,
+    };
+  }
+
+  _frameCameraToObject(obj) {
+    if (!obj || !this.camera) return;
+    obj.updateMatrixWorld(true);
+    const box = new THREE.Box3().setFromObject(obj);
+    if (box.isEmpty()) return;
+
+    const size = new THREE.Vector3();
+    const center = new THREE.Vector3();
+    box.getSize(size);
+    box.getCenter(center);
+
+    const maxDim = Math.max(size.x, size.y, size.z, 0.5);
+    const fovRad = THREE.MathUtils.degToRad(this.camera.fov || 36);
+    const dist = (maxDim / (2 * Math.tan(fovRad / 2))) * 1.35;
+
+    this.camera.position.set(center.x, center.y + size.y * 0.08, center.z + dist);
+    this.camera.lookAt(center.x, center.y, center.z);
+    this.camera.updateProjectionMatrix();
+  }
+
+  _bindResize() {
+    this._onResize = () => {
+      if (this._disposed || !this.container) return;
+      const w = Math.max(160, this.container.clientWidth || 220);
+      const h = Math.max(160, this.container.clientHeight || 220);
+      if (w <= 0 || h <= 0) return;
+      this.camera.aspect = w / h;
+      this.camera.updateProjectionMatrix();
+      this.renderer.setSize(w, h);
+    };
+    window.addEventListener("resize", this._onResize);
+  }
+
+  _animate = () => {
+    if (this._disposed) return;
+    requestAnimationFrame(this._animate);
+    const dt = Math.min(0.05, this.clock.getDelta());
+    const elapsed = this.clock.getElapsedTime();
+    const preset = EMOTION_PRESETS[this.emotion] || EMOTION_PRESETS.neutra;
+    const g = this._computeGestureOffset(dt, preset);
+
+    const breath = Math.sin(elapsed * preset.breathSpeed) * 0.015;
+    this.avatarRoot.position.y = breath + g.hop;
+    this.avatarRoot.rotation.x = THREE.MathUtils.lerp(this.avatarRoot.rotation.x, preset.tiltX + g.pitch, 0.1);
+    this.avatarRoot.rotation.y = THREE.MathUtils.lerp(this.avatarRoot.rotation.y, g.yaw, 0.1);
+    this.avatarRoot.rotation.z = THREE.MathUtils.lerp(this.avatarRoot.rotation.z, preset.tiltZ + g.roll, 0.1);
+
+    const targetMouth = this.speaking
+      ? Math.max(this._computeMouthLevel(elapsed), 0.22 + Math.abs(Math.sin(elapsed * 11.5)) * 0.65)
+      : this._computeMouthLevel(elapsed);
+    this.mouthOpen = THREE.MathUtils.lerp(this.mouthOpen, targetMouth, 0.28);
+    const talkNod = this.speaking ? Math.sin(elapsed * 7.2) * 0.045 : Math.sin(elapsed * 1.4) * 0.02;
+    const talkSway = this.speaking ? Math.cos(elapsed * 4.6) * 0.05 : 0;
+    this.headGroup.rotation.x = preset.headPitch + talkNod + g.pitch * 0.5;
+    this.headGroup.rotation.y = THREE.MathUtils.lerp(this.headGroup.rotation.y || 0, talkSway + g.yaw * 0.35, 0.14);
+    if (this.loadedBaseModel && this.speaking) {
+      this.loadedBaseModel.rotation.z = THREE.MathUtils.lerp(
+        this.loadedBaseModel.rotation.z || 0,
+        Math.sin(elapsed * 5.0) * 0.022 + g.roll * 0.35,
+        0.12
+      );
+    } else if (this.loadedBaseModel) {
+      this.loadedBaseModel.rotation.z = THREE.MathUtils.lerp(this.loadedBaseModel.rotation.z || 0, g.roll * 0.25, 0.12);
+    }
+    if (this.mouthMesh) {
+      this.mouthMesh.scale.y = 0.6 + this.mouthOpen * 2.4;
+      this.mouthMesh.scale.x = 0.9 + this.mouthOpen * 0.25;
+    }
+
+    const w = this.container.clientWidth || 220;
+    const h = this.container.clientHeight || 220;
+    if (w > 0 && h > 0) {
+      const targetW = Math.round(w * (this.renderer.getPixelRatio ? this.renderer.getPixelRatio() : 1));
+      const targetH = Math.round(h * (this.renderer.getPixelRatio ? this.renderer.getPixelRatio() : 1));
+      if (this.renderer.domElement.width !== targetW || this.renderer.domElement.height !== targetH) {
+        this.camera.aspect = w / h;
+        this.camera.updateProjectionMatrix();
+        this.renderer.setSize(w, h);
+      }
+    }
+
+    this.renderer.render(this.scene, this.camera);
+  };
+
+  dispose() {
+    this._disposed = true;
+    if (this._onResize) {
+      window.removeEventListener("resize", this._onResize);
+    }
+    if (this.renderer && this.renderer.dispose) {
+      this.renderer.dispose();
+    }
+  }
+}

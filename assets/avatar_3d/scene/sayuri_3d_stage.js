@@ -1,5 +1,5 @@
-import * as THREE from "https://cdn.jsdelivr.net/npm/three@0.169.0/build/three.module.js";
-import { GLTFLoader } from "https://cdn.jsdelivr.net/npm/three@0.169.0/examples/jsm/loaders/GLTFLoader.js";
+import * as THREE from "/avatar3d/vendor/three/three.module.js";
+import { GLTFLoader } from "/avatar3d/vendor/three/examples/jsm/loaders/GLTFLoader.js";
 
 const EMOTION_PRESETS = {
   neutra: {
@@ -42,6 +42,8 @@ export class Sayuri3DStage {
     this.wardrobeUrl = options.wardrobeUrl || "/avatar3d/wardrobe/wardrobe.json";
     this.emotion = "neutra";
     this.outfitId = "base_only";
+    this.baseVariant = "gotic";
+    this._variantTransitionToken = 0;
     this.speaking = false;
     this.mouthOpen = 0;
     this.clock = new THREE.Clock();
@@ -73,13 +75,32 @@ export class Sayuri3DStage {
     this.renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, powerPreference: "high-performance" });
     this.renderer.setSize(width, height);
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 1.0;
     this.container.innerHTML = "";
     this.container.appendChild(this.renderer.domElement);
 
-    const ambient = new THREE.AmbientLight(0xffffff, 1.15);
-    const keyLight = new THREE.DirectionalLight(0xf5e0dc, 1.65);
+    try {
+      const pmrem = new THREE.PMREMGenerator(this.renderer);
+      const envScene = new THREE.Scene();
+      envScene.background = new THREE.Color(0x3a3548);
+      const topSoft = new THREE.DirectionalLight(0xffffff, 1.1);
+      topSoft.position.set(0, 5, 3);
+      const lowSoft = new THREE.DirectionalLight(0xd9d2e9, 0.65);
+      lowSoft.position.set(0, -3, 2);
+      envScene.add(topSoft, lowSoft);
+      const envRT = pmrem.fromScene(envScene, 0.04);
+      this.scene.environment = envRT.texture;
+      pmrem.dispose();
+    } catch (_) {
+      // Fallback seguro caso PMREMGenerator falhe
+    }
+
+    const ambient = new THREE.AmbientLight(0xffffff, 0.75);
+    const keyLight = new THREE.DirectionalLight(0xf5e0dc, 1.1);
     keyLight.position.set(1.8, 3.0, 2.5);
-    const rimLight = new THREE.DirectionalLight(0xcba6f7, 0.95);
+    const rimLight = new THREE.DirectionalLight(0xcba6f7, 0.65);
     rimLight.position.set(-2.0, 1.5, -1.5);
     this.scene.add(ambient, keyLight, rimLight);
     this.rimLight = rimLight;
@@ -121,17 +142,60 @@ export class Sayuri3DStage {
     this.scene.add(this.avatarRoot);
   }
 
-  async _tryLoadBaseMesh(url) {
+  _fitModelToStage(model) {
+    try {
+      const box = new THREE.Box3().setFromObject(model);
+      if (box.isEmpty()) return;
+      const size = new THREE.Vector3();
+      const center = new THREE.Vector3();
+      box.getSize(size);
+      box.getCenter(center);
+
+      // Alinha a base do modelo em y = 0 e centraliza em X/Z
+      model.position.x -= center.x;
+      model.position.z -= center.z;
+      model.position.y -= box.min.y;
+
+      const maxDim = Math.max(size.x, size.y, size.z) || 1.7;
+      if (maxDim > 8 || maxDim < 0.15) {
+        const scale = 1.7 / maxDim;
+        model.scale.multiplyScalar(scale);
+      }
+      this.setFraming("full");
+    } catch (e) {
+      console.warn("[Sayuri3D] Falha ao ajustar bounds:", e);
+    }
+  }
+
+  async _tryLoadBaseMesh(url, { replaceExisting = false } = {}) {
     if (!url) return;
     try {
+      console.info("[Sayuri3D] Carregando malha base:", url);
       const gltf = await this.loader.loadAsync(url);
       if (!gltf || !gltf.scene) return;
       this.placeholderGroup.visible = false;
       const model = gltf.scene;
       model.name = "sayuri_base_gltf";
+      model.traverse((obj) => {
+        if (obj.isMesh && obj.material) {
+          const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+          mats.forEach((mat) => {
+            if ("envMapIntensity" in mat) {
+              mat.envMapIntensity = 0.55;
+            }
+            mat.needsUpdate = true;
+          });
+        }
+      });
+      if (replaceExisting) {
+        const prevModels = this.baseBodyGroup.children.filter((ch) => ch !== this.placeholderGroup);
+        prevModels.forEach((ch) => this.baseBodyGroup.remove(ch));
+      }
+      this._fitModelToStage(model);
       this.baseBodyGroup.add(model);
-    } catch (_) {
-      // Sem arquivo .glb/.vrm ainda: mantém corpo base provisório sem erro
+      console.info("[Sayuri3D] Malha base carregada:", url);
+    } catch (err) {
+      console.warn("[Sayuri3D] Falha ao carregar malha base:", url, err);
       this.placeholderGroup.visible = true;
     }
   }
@@ -219,9 +283,10 @@ export class Sayuri3DStage {
       const res = await fetch(this.wardrobeUrl, { cache: "no-store" });
       if (!res.ok) return;
       const data = await res.json();
-      if (data.base_mesh_url) {
-        await this._tryLoadBaseMesh(data.base_mesh_url);
-      }
+      const goticUrl = data.gotic_mesh_url || "/avatar3d/base/sayuri_base_gotic_170.glb";
+      const adultUrl = data.adult_mesh_url || data.base_mesh_url || "/avatar3d/base/sayuri_base_170.glb";
+      this._variantUrls = { gotic: goticUrl, adulto: adultUrl, base: adultUrl };
+      await this.setBaseVariant("gotic", { smooth: false });
       if (Array.isArray(data.outfits)) {
         this.outfits = data.outfits;
         this.setOutfit(data.default_outfit || "base_only");
@@ -289,14 +354,40 @@ export class Sayuri3DStage {
     return 0.05;
   }
 
+
+  setFraming(modeOrZoom = "full") {
+    if (!this.camera) return;
+    if (modeOrZoom === "bust") {
+      this.camera.position.set(0, 1.48, 1.35);
+      this.camera.lookAt(0, 1.44, 0);
+      return;
+    }
+    if (modeOrZoom === "full") {
+      this.camera.position.set(0, 1.05, 3.85);
+      this.camera.lookAt(0, 0.92, 0);
+      return;
+    }
+    const zoom = Math.max(0.5, Math.min(2.5, Number(modeOrZoom) || 1));
+    const baseZ = 3.85 / zoom;
+    this.camera.position.set(0, 1.05, baseZ);
+    this.camera.lookAt(0, 0.92, 0);
+  }
+
+  resizeToContainer() {
+    if (!this.container || !this.renderer || !this.camera) return;
+    const w = Math.max(120, this.container.clientWidth || 220);
+    const h = Math.max(120, this.container.clientHeight || 220);
+    this.camera.aspect = w / h;
+    this.camera.updateProjectionMatrix();
+    this.renderer.setSize(w, h);
+  }
+
   _bindResize() {
-    window.addEventListener("resize", () => {
-      const w = Math.max(160, this.container.clientWidth || 220);
-      const h = Math.max(160, this.container.clientHeight || 220);
-      this.camera.aspect = w / h;
-      this.camera.updateProjectionMatrix();
-      this.renderer.setSize(w, h);
-    });
+    window.addEventListener("resize", () => this.resizeToContainer());
+    if (typeof ResizeObserver !== "undefined" && this.container) {
+      const ro = new ResizeObserver(() => this.resizeToContainer());
+      ro.observe(this.container);
+    }
   }
 
   _animate = () => {
@@ -316,4 +407,86 @@ export class Sayuri3DStage {
 
     this.renderer.render(this.scene, this.camera);
   };
+
+  _setGroupOpacity(rootObj, opacity) {
+    if (!rootObj) return;
+    const clamped = Math.max(0, Math.min(1, opacity));
+    rootObj.traverse((obj) => {
+      if (obj.isMesh && obj.material) {
+        const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+        mats.forEach((mat) => {
+          if (!("_origTransparent" in mat)) {
+            mat._origTransparent = Boolean(mat.transparent);
+            mat._origOpacity = typeof mat.opacity === "number" ? mat.opacity : 1.0;
+          }
+          const needsFade = clamped < 0.999 || mat._origTransparent;
+          if (mat.transparent !== needsFade) {
+            mat.transparent = needsFade;
+            mat.needsUpdate = true;
+          }
+          mat.opacity = mat._origOpacity * clamped;
+        });
+      }
+    });
+  }
+
+  async setBaseVariant(variantKey = "gotic", { smooth = true } = {}) {
+    const normalized = (variantKey || "gotic").toLowerCase().trim();
+    const targetKey = (normalized === "adulto" || normalized === "base" || normalized === "intimo") ? "adulto" : "gotic";
+    const urls = this._variantUrls || {
+      gotic: "/avatar3d/base/sayuri_base_gotic_170.glb",
+      adulto: "/avatar3d/base/sayuri_base_170.glb",
+    };
+    const url = urls[targetKey] || urls.gotic;
+    const token = ++this._variantTransitionToken;
+
+    if (!smooth) {
+      this.baseVariant = targetKey;
+      await this._tryLoadBaseMesh(url, { replaceExisting: true });
+      this._setGroupOpacity(this.baseBodyGroup, 1);
+      return this.baseVariant;
+    }
+
+    const durationMs = 320;
+    const start = performance.now();
+    await new Promise((resolve) => {
+      const stepFadeOut = (now) => {
+        if (token !== this._variantTransitionToken) return resolve();
+        const t = Math.min(1, (now - start) / durationMs);
+        const eased = 1 - Math.pow(1 - t, 2);
+        this._setGroupOpacity(this.baseBodyGroup, 1 - eased);
+        if (t < 1) {
+          requestAnimationFrame(stepFadeOut);
+        } else {
+          resolve();
+        }
+      };
+      requestAnimationFrame(stepFadeOut);
+    });
+
+    if (token !== this._variantTransitionToken) return this.baseVariant;
+    this.baseVariant = targetKey;
+    await this._tryLoadBaseMesh(url, { replaceExisting: true });
+    this._setGroupOpacity(this.baseBodyGroup, 0);
+
+    const fadeInStart = performance.now();
+    await new Promise((resolve) => {
+      const stepFadeIn = (now) => {
+        if (token !== this._variantTransitionToken) return resolve();
+        const t = Math.min(1, (now - fadeInStart) / durationMs);
+        const eased = 1 - Math.pow(1 - t, 2);
+        this._setGroupOpacity(this.baseBodyGroup, eased);
+        if (t < 1) {
+          requestAnimationFrame(stepFadeIn);
+        } else {
+          this._setGroupOpacity(this.baseBodyGroup, 1);
+          resolve();
+        }
+      };
+      requestAnimationFrame(stepFadeIn);
+    });
+
+    return this.baseVariant;
+  }
+
 }

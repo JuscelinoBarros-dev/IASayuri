@@ -158,6 +158,19 @@ HTML_TEMPLATE = """<!doctype html>
       width: 220px;
       height: 220px;
     }
+    .avatar-wrap.floating-mode {
+      position: fixed;
+      right: 24px;
+      bottom: 24px;
+      width: 300px;
+      height: 380px;
+      z-index: 9999;
+      resize: both;
+      overflow: hidden;
+      box-shadow: 0 14px 36px rgba(0, 0, 0, 0.55);
+      border: 1px solid #89b4fa;
+      cursor: move;
+    }
     select, button, input, textarea {
       font: inherit;
       color: var(--text);
@@ -240,6 +253,14 @@ HTML_TEMPLATE = """<!doctype html>
     .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
     textarea { flex: 1; min-height: 54px; resize: vertical; }
   </style>
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "/avatar3d/vendor/three/three.module.js",
+        "three/addons/": "/avatar3d/vendor/three/examples/jsm/"
+      }
+    }
+  </script>
 </head>
 <body>
   <aside class="sidebar">
@@ -262,13 +283,22 @@ HTML_TEMPLATE = """<!doctype html>
         </select>
       </div>
       <div id="animTitle">Respiração Base</div>
-      <label class="row meta" style="cursor:pointer;">
-        <input type="checkbox" id="useLegacyPng" checked /> Usar avatar PNG da emoção quando disponível
-      </label>
+      <div class="row" style="width:100%;justify-content:space-between;gap:6px;">
+        <button type="button" id="toggleFloatAvatarBtn" style="font-size:12px;padding:4px 8px;">Flutuar na tela</button>
+        <select id="framingSelect3d" style="font-size:12px;padding:4px 6px;">
+          <option value="full">Corpo 1,70m</option>
+          <option value="bust">Busto / Rosto</option>
+          <option value="1.35">Zoom 1.35x</option>
+          <option value="0.75">Afastar 0.75x</option>
+        </select>
+      </div>
+      <div class="row" style="width:100%;align-items:center;gap:6px;">
+        <span class="meta">Tamanho:</span>
+        <input type="range" id="avatarSizeRange" min="180" max="620" value="220" step="10" style="flex:1;" />
+        <span class="meta" id="avatarSizeLabel">220px</span>
+      </div>
     </div>
-    <label for="animSelect"><strong>12 Animações 2D</strong></label>
-    <select id="animSelect">__ANIM_OPTIONS__</select>
-    <button type="button" class="secondary" id="voicePriorityBtn">Voz Decisiva: ATIVA</button>
+<button type="button" class="secondary" id="voicePriorityBtn">Voz Decisiva: ATIVA</button>
   </aside>
 
   <main class="chat-col">
@@ -368,7 +398,7 @@ HTML_TEMPLATE = """<!doctype html>
       }
       poseIdx = 0;
 
-      if (!useLegacyPng.checked) {
+      if (!useLegacyPng || !useLegacyPng.checked) {
         avatarPng.style.display = "none";
         canvas.style.opacity = "1";
         return;
@@ -403,7 +433,7 @@ HTML_TEMPLATE = """<!doctype html>
       canvas.style.opacity = "1";
     });
 
-    useLegacyPng.addEventListener("change", () => refreshAvatarLayer(true));
+    if (useLegacyPng) useLegacyPng.addEventListener("change", () => refreshAvatarLayer(true));
 
     voicePriorityBtn.addEventListener("click", () => {
       voiceDecisive = !voiceDecisive;
@@ -416,17 +446,11 @@ HTML_TEMPLATE = """<!doctype html>
       const changed = !currentAnim || currentAnim.anim_id !== found.anim_id || Boolean(emotionOverride);
       currentAnim = found;
       if (emotionOverride) currentEmotion = emotionOverride;
-      animSelect.value = found.anim_id;
+      if (animSelect) animSelect.value = found.anim_id;
       animTitle.textContent = `${found.label} (${currentEmotion})`;
       refreshAvatarLayer(changed);
     }
-
-    animSelect.addEventListener("change", () => {
-      const chosen = ANIMS.find(a => a.anim_id === animSelect.value) || ANIMS[0];
-      applyAnim(chosen.anim_id, chosen.emocao);
-    });
-
-    modeSelect.addEventListener("change", async () => {
+modeSelect.addEventListener("change", async () => {
       const res = await fetch("/api/mode", {
         method: "POST",
         headers: {"Content-Type": "application/json"},
@@ -786,13 +810,17 @@ HTML_TEMPLATE = """<!doctype html>
       });
         const data = await res.json();
         const emo = data.emocao || "neutra";
+        const styleLabel = data.visual_style || "gothic";
+        if (typeof window.applyAvatarVisualFromChat === "function") {
+          window.applyAvatarVisualFromChat(data.visual_style || data.avatar_model || styleLabel);
+        }
         if (data.anim_id) applyAnim(data.anim_id, emo);
         updateStatus(data.mode_used || modeSelect.value, emo);
         registerSeenMsg("sayuri", data.text_to_speak || "");
         addMsg(
           "sayuri",
           data.text_to_speak || "",
-          `emoção: ${emo} · modo: ${data.mode_used} · anim: ${data.anim_id}`,
+          `emoção: ${emo} · modo: ${data.mode_used} · visual: ${styleLabel} · anim: ${data.anim_id}`,
           [],
           data.audio_data_url || ""
         );
@@ -822,7 +850,7 @@ HTML_TEMPLATE = """<!doctype html>
       ctx.arc(cx, cy, r + 14 + Math.cos(phase * 2) * 4, 0, Math.PI * 2);
       ctx.stroke();
 
-      if (!useLegacyPng.checked || avatarPng.style.display === "none") {
+      if (!useLegacyPng || !useLegacyPng.checked || avatarPng.style.display === "none") {
         ctx.fillStyle = currentAnim.accent;
         ctx.beginPath();
         ctx.arc(cx, cy, r, 0, Math.PI * 2);
@@ -881,6 +909,89 @@ HTML_TEMPLATE = """<!doctype html>
         use3dStage.checked = false;
       }
 
+      const avatarWrap = document.querySelector(".avatar-wrap");
+      const toggleFloatBtn = document.getElementById("toggleFloatAvatarBtn");
+      const framingSelect = document.getElementById("framingSelect3d");
+      const sizeRange = document.getElementById("avatarSizeRange");
+      const sizeLabel = document.getElementById("avatarSizeLabel");
+
+      function applyAvatarSize(px) {
+        const val = Math.max(160, Math.min(720, Number(px) || 220));
+        if (avatarWrap) {
+          avatarWrap.style.width = `${val}px`;
+          avatarWrap.style.height = avatarWrap.classList.contains("floating-mode")
+            ? `${Math.round(val * 1.25)}px`
+            : `${val}px`;
+        }
+        if (sizeRange) sizeRange.value = String(val);
+        if (sizeLabel) sizeLabel.textContent = `${val}px`;
+        if (stage3d && typeof stage3d.resizeToContainer === "function") {
+          requestAnimationFrame(() => stage3d.resizeToContainer());
+        }
+      }
+
+      if (sizeRange) {
+        sizeRange.addEventListener("input", () => applyAvatarSize(sizeRange.value));
+      }
+
+      if (framingSelect) {
+        framingSelect.addEventListener("change", () => {
+          if (stage3d && typeof stage3d.setFraming === "function") {
+            stage3d.setFraming(framingSelect.value);
+          }
+        });
+      }
+
+      if (toggleFloatBtn && avatarWrap) {
+        let dragging = false;
+        let offsetX = 0;
+        let offsetY = 0;
+
+        toggleFloatBtn.addEventListener("click", () => {
+          const isFloating = avatarWrap.classList.toggle("floating-mode");
+          toggleFloatBtn.textContent = isFloating ? "Encaixar no painel" : "Flutuar na tela";
+          const currentW = parseInt(sizeRange ? sizeRange.value : "220", 10) || 220;
+          if (!isFloating) {
+            avatarWrap.style.left = "";
+            avatarWrap.style.top = "";
+            avatarWrap.style.right = "";
+            avatarWrap.style.bottom = "";
+          }
+          applyAvatarSize(isFloating ? Math.max(currentW, 280) : currentW);
+        });
+
+        avatarWrap.addEventListener("mousedown", (e) => {
+          if (!avatarWrap.classList.contains("floating-mode")) return;
+          if (e.target && e.target.tagName === "SELECT") return;
+          dragging = true;
+          const rect = avatarWrap.getBoundingClientRect();
+          offsetX = e.clientX - rect.left;
+          offsetY = e.clientY - rect.top;
+          avatarWrap.style.right = "auto";
+          avatarWrap.style.bottom = "auto";
+          avatarWrap.style.left = `${rect.left}px`;
+          avatarWrap.style.top = `${rect.top}px`;
+        });
+
+        window.addEventListener("mousemove", (e) => {
+          if (!dragging) return;
+          const maxX = Math.max(0, window.innerWidth - avatarWrap.offsetWidth);
+          const maxY = Math.max(0, window.innerHeight - avatarWrap.offsetHeight);
+          const nx = Math.max(0, Math.min(maxX, e.clientX - offsetX));
+          const ny = Math.max(0, Math.min(maxY, e.clientY - offsetY));
+          avatarWrap.style.left = `${nx}px`;
+          avatarWrap.style.top = `${ny}px`;
+        });
+
+        window.addEventListener("mouseup", () => {
+          if (!dragging) return;
+          dragging = false;
+          if (stage3d && typeof stage3d.resizeToContainer === "function") {
+            stage3d.resizeToContainer();
+          }
+        });
+      }
+
       function sync3dMode() {
         const active = Boolean(use3dStage.checked && stage3d);
         mount3d.style.display = active ? "block" : "none";
@@ -888,6 +999,9 @@ HTML_TEMPLATE = """<!doctype html>
           avatarPng.style.display = "none";
           canvas.style.opacity = "0";
           stage3d.setEmotion(currentEmotion);
+          if (typeof stage3d.resizeToContainer === "function") {
+            requestAnimationFrame(() => stage3d.resizeToContainer());
+          }
         } else {
           refreshAvatarLayer(false);
         }
@@ -937,6 +1051,14 @@ HTML_TEMPLATE = """<!doctype html>
         }
       }, true);
 
+      window.applyAvatarVisualFromChat = function(styleOrModel) {
+        if (!stage3d || typeof stage3d.setBaseVariant !== "function") return;
+        const raw = String(styleOrModel || "").toLowerCase();
+        const variant = (raw.includes("base") || raw.includes("adulto") || raw.includes("mais_18")) && !raw.includes("gotic")
+          ? "adulto"
+          : "gotic";
+        stage3d.setBaseVariant(variant, { smooth: true });
+      };
       sync3dMode();
     })();
   </script>
@@ -1169,12 +1291,24 @@ def run_panel(project_root: Path, host: str = "127.0.0.1", port: int = 7860) -> 
                     flush=True,
                 )
 
+                from src.voice.topic_style import build_agent_payload
+                hist_attr = getattr(runtime, "history", None)
+                recent_entries = list(hist_attr)[-6:] if isinstance(hist_attr, (list, tuple)) else None
+                style_payload = build_agent_payload(
+                    text or raw_text,
+                    emocao=out.emocao,
+                    anim_id=spec.anim_id,
+                    recent_history=recent_entries,
+                )
                 self._send_json({
                     "text_to_speak": out.text_to_speak,
                     "emocao": out.emocao,
                     "mode_used": out.mode_used,
                     "model_used": out.model_used,
                     "anim_id": spec.anim_id,
+                    "topic": style_payload["topic"],
+                    "visual_style": style_payload["visual_style"],
+                    "avatar_model": style_payload["avatar_model"],
                     "voice_decisive": bool(body.get("voice_decisive", True)),
                     "wake_matched": is_voice_command_decisive(raw_text),
                     "audio_data_url": audio_data_url,

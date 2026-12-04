@@ -1,13 +1,16 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Sincroniza apenas o historico (secao 3) de forma independente da identidade (secoes 1 e 2).
+# Sincroniza o historico oficial do nucleo ativo para o destino configurado.
 SOURCE_HISTORY="${1:-}"
 if [ -z "$SOURCE_HISTORY" ]; then
-  if [ -f "$HOME/IASayuri/historico_sayuri.txt" ]; then
+  if [ -f "$HOME/IASayuri/memory/historico_sayuri.txt" ]; then
+    SOURCE_HISTORY="$HOME/IASayuri/memory/historico_sayuri.txt"
+  elif [ -f "$HOME/IASayuri/historico_sayuri.txt" ]; then
     SOURCE_HISTORY="$HOME/IASayuri/historico_sayuri.txt"
   else
-    SOURCE_HISTORY="$HOME/Desktop/sayuri new/historico_sayuri.txt"
+    echo "Arquivo de historico nao encontrado em memory/historico_sayuri.txt" >&2
+    exit 1
   fi
 fi
 

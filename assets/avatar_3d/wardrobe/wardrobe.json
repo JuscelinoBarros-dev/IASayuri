@@ -1,12 +1,19 @@
 {
-  "base_mesh_url": "/avatar3d/base/sayuri_base.glb",
+  "base_mesh_url": "/avatar3d/base/sayuri_base_170.glb",
+  "gothic_mesh_url": "/avatar3d/base/sayuri_base_gotic_170.glb",
   "default_outfit": "base_only",
   "outfits": [
     {
       "id": "base_only",
-      "label": "Corpo Base (Núcleo)",
+      "label": "Corpo Base (1,70m)",
       "layers": [],
       "mesh_url": null
+    },
+    {
+      "id": "gotic_170",
+      "label": "Sayuri Gótica (1,70m)",
+      "layers": [],
+      "mesh_url": "/avatar3d/base/sayuri_base_gotic_170.glb"
     },
     {
       "id": "casual",

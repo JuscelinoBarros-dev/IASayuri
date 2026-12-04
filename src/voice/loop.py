@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import time
 import re
 import shutil
 import subprocess
@@ -20,30 +21,39 @@ def _normalize_cmd(text: str) -> str:
 
 
 def open_sayuri_chat(url: str = "http://127.0.0.1:7860") -> bool:
-    """Abre o painel/chat da Sayuri em janela dedicada com DRI_PRIME=1 para a GPU dedicada."""
-    env = os.environ.copy()
-    env["DRI_PRIME"] = "1"
-    env.setdefault("DISPLAY", ":0")
+    """Abre o painel/chat da Sayuri em janela dedicada na sessão gráfica."""
+    base_env = os.environ.copy()
+    base_env.setdefault("DISPLAY", ":0")
     uid = os.getuid()
-    env.setdefault("XDG_RUNTIME_DIR", f"/run/user/{uid}")
+    base_env.setdefault("XDG_RUNTIME_DIR", f"/run/user/{uid}")
+
+    log_file = open("/tmp/sayuri_open_chat.log", "a", encoding="utf-8")
 
     app_browsers = ("google-chrome", "chromium", "chromium-browser")
-    for browser in app_browsers:
-        exe = shutil.which(browser)
-        if not exe:
-            continue
-        cmd = [exe, f"--app={url}"]
-        try:
-            subprocess.Popen(
-                cmd,
-                env=env,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                start_new_session=True,
-            )
-            return True
-        except Exception:
-            continue
+    for use_dri in ("1", None):
+        env = base_env.copy()
+        if use_dri is not None:
+            env["DRI_PRIME"] = use_dri
+        for browser in app_browsers:
+            exe = shutil.which(browser)
+            if not exe:
+                continue
+            cmd = [exe, f"--app={url}"]
+            try:
+                proc = subprocess.Popen(
+                    cmd,
+                    env=env,
+                    stdout=log_file,
+                    stderr=log_file,
+                    start_new_session=True,
+                )
+                time.sleep(0.4)
+                if proc.poll() is None or proc.returncode == 0:
+                    return True
+            except Exception as exc:
+                log_file.write(f"[open_sayuri_chat] erro {exe} (DRI_PRIME={use_dri}): {exc}\n")
+                log_file.flush()
+                continue
 
     for opener in ("xdg-open", "gio", "firefox"):
         exe = shutil.which(opener)
@@ -53,13 +63,15 @@ def open_sayuri_chat(url: str = "http://127.0.0.1:7860") -> bool:
         try:
             subprocess.Popen(
                 cmd,
-                env=env,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
+                env=base_env,
+                stdout=log_file,
+                stderr=log_file,
                 start_new_session=True,
             )
             return True
-        except Exception:
+        except Exception as exc:
+            log_file.write(f"[open_sayuri_chat] erro opener {opener}: {exc}\n")
+            log_file.flush()
             continue
     return False
 
@@ -68,11 +80,14 @@ def is_open_chat_command(text: str) -> bool:
     norm = _normalize_cmd(text)
     if not norm:
         return False
+    cleaned = re.sub(r"^(?:sayuri[,:\s-]+)+", "", norm).strip()
+    cleaned = re.sub(r"\b(?:por favor|ai|agora)\b", " ", cleaned)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
     patterns = (
-        r"^(?:por favor[, ]+)?(?:abr[ai]|abrir|mostr[ae]|mostrar|exib[ai]|exibir)\s+(?:o\s+|seu\s+|a\s+)?(?:chat|painel|interface|tela|janela)(?:\s+(?:da\s+sayuri|web))?$",
+        r"^(?:abr[ai]|abrir|mostr[ae]|mostrar|exib[ai]|exibir)\s+(?:o\s+|seu\s+|a\s+|minha\s+)?(?:chat|painel|interface|tela|janela)(?:\s+(?:da\s+sayuri|web|3d))?$",
         r"^(?:abr[ai]|abrir)\s+(?:o\s+)?127\.0\.0\.1(?::7860)?$",
     )
-    return any(re.match(p, norm) for p in patterns)
+    return any(re.match(p, cleaned) for p in patterns)
 
 
 class ContinuousVoiceLoop:

@@ -187,22 +187,19 @@ def append_history_turn(
         if history_path.exists():
             existing = history_path.read_text(encoding="utf-8", errors="replace")
 
-        if SECAO_3 in existing:
-            prefix, tail = existing.split(SECAO_3, 1)
-            novo_tail = (tail.rstrip() + "\n" + entry)
-            if len(novo_tail) > max_chars:
-                novo_tail = novo_tail[-max_chars:]
-            updated = prefix.rstrip() + f"\n\n{SECAO_3}\n\n" + novo_tail.lstrip()
+        if existing:
+            sep = "" if existing.endswith("\n") else "\n"
+            updated = existing + sep + entry
+            if not updated.startswith(existing) or len(updated) <= len(existing):
+                raise RuntimeError(f"Bloqueada tentativa de encurtar ou alterar histórico em {history_path}")
         else:
-            base = existing.rstrip()
-            if base and not base.endswith("\n"):
-                base += "\n"
-            updated = (base + f"\n{SECAO_3}\n\n" + entry) if base else (f"{SECAO_3}\n\n" + entry)
-            if len(updated) > max_chars:
-                updated = updated[-max_chars:]
+            updated = f"{SECAO_3}\n\n" + entry
 
-        tmp_path = history_path.with_suffix(f"{history_path.suffix}.tmp")
+        tmp_path = history_path.with_name(f".{history_path.name}.tmp")
         tmp_path.write_text(updated, encoding="utf-8")
+        if len(tmp_path.read_text(encoding="utf-8")) < len(existing):
+            tmp_path.unlink(missing_ok=True)
+            raise RuntimeError(f"Bloqueada gravação menor que o histórico existente em {history_path}")
         tmp_path.replace(history_path)
 
         if (monologo_interno or "").strip():
