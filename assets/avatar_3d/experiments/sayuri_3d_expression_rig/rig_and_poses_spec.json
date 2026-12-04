@@ -1,0 +1,39 @@
+{
+  "experiment_id": "sayuri_3d_expression_rig",
+  "source_base_glb": "assets/avatar_3d/base/sayuri_base_170.glb",
+  "working_copy_glb": "assets/avatar_3d/experiments/sayuri_3d_expression_rig/sayuri_exp_170.glb",
+  "base_untouched": true,
+  "postures": [
+    "standing",
+    "sitting",
+    "custom"
+  ],
+  "emotion_presets": [
+    "calm",
+    "attentive",
+    "focused",
+    "engaged",
+    "surprised_playful",
+    "manhosa",
+    "charmosa",
+    "foco",
+    "alerta"
+  ],
+  "controls": {
+    "zoom_wheel": {
+      "enabled": true,
+      "min_scale": 0.4,
+      "max_scale": 2.5,
+      "default_scale": 1.0
+    },
+    "small_pointer": {
+      "enabled": true,
+      "default_px": 10
+    },
+    "projection_modes": [
+      "panel",
+      "floating_window",
+      "window_corner"
+    ]
+  }
+}

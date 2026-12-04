@@ -20,6 +20,36 @@ def _normalize_cmd(text: str) -> str:
     return re.sub(r"\s+", " ", s.lower().strip())
 
 
+
+def _focus_sayuri_window(env: dict[str, str], log_file) -> bool:
+    xdotool_bin = shutil.which("xdotool")
+    if not xdotool_bin:
+        return False
+    for query in ("Sayuri", "127.0.0.1:7860", "Chat"):
+        try:
+            res = subprocess.run(
+                [xdotool_bin, "search", "--onlyvisible", "--name", query],
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=2,
+            )
+            win_ids = [w.strip() for w in (res.stdout or "").splitlines() if w.strip()]
+            if win_ids:
+                subprocess.run(
+                    [xdotool_bin, "windowactivate", "--sync", win_ids[-1]],
+                    env=env,
+                    stdout=log_file,
+                    stderr=log_file,
+                    timeout=2,
+                )
+                return True
+        except Exception as exc:
+            log_file.write(f"[open_sayuri_chat] foco xdotool ({query}): {exc}\n")
+            log_file.flush()
+    return False
+
+
 def open_sayuri_chat(url: str = "http://127.0.0.1:7860") -> bool:
     """Abre o painel/chat da Sayuri em janela dedicada na sessão gráfica."""
     base_env = os.environ.copy()
@@ -49,6 +79,7 @@ def open_sayuri_chat(url: str = "http://127.0.0.1:7860") -> bool:
                 )
                 time.sleep(0.4)
                 if proc.poll() is None or proc.returncode == 0:
+                    _focus_sayuri_window(env, log_file)
                     return True
             except Exception as exc:
                 log_file.write(f"[open_sayuri_chat] erro {exe} (DRI_PRIME={use_dri}): {exc}\n")
@@ -84,7 +115,7 @@ def is_open_chat_command(text: str) -> bool:
     cleaned = re.sub(r"\b(?:por favor|ai|agora)\b", " ", cleaned)
     cleaned = re.sub(r"\s+", " ", cleaned).strip()
     patterns = (
-        r"^(?:abr[ai]|abrir|mostr[ae]|mostrar|exib[ai]|exibir)\s+(?:o\s+|seu\s+|a\s+|minha\s+)?(?:chat|painel|interface|tela|janela)(?:\s+(?:da\s+sayuri|web|3d))?$",
+        r"^(?:abr[ai]|abrir|mostr[ae]|mostrar|exib[ai]|exibir)\s+(?:o\s+|seu\s+|a\s+|minha\s+)?(?:chat|chato|xat|tchato|painel|interface|tela|janela)(?:\s+(?:da\s+sayuri|web|3d))?$",
         r"^(?:abr[ai]|abrir)\s+(?:o\s+)?127\.0\.0\.1(?::7860)?$",
     )
     return any(re.match(p, cleaned) for p in patterns)

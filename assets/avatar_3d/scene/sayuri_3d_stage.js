@@ -1,6 +1,17 @@
 import * as THREE from "/avatar3d/vendor/three/three.module.js";
 import { GLTFLoader } from "/avatar3d/vendor/three/examples/jsm/loaders/GLTFLoader.js";
 
+const POSTURE_PRESETS = {
+  standing: { yOffset: 0.0, cameraY: 1.05, targetY: 0.92, bodyTiltX: 0.0, yawOffset: 0.0, scaleY: 1.0, motion: "idle" },
+  sitting: { yOffset: -0.22, cameraY: 0.92, targetY: 0.82, bodyTiltX: 0.04, yawOffset: 0.0, scaleY: 0.88, motion: "idle" },
+  turned_back: { yOffset: 0.0, cameraY: 1.05, targetY: 0.92, bodyTiltX: 0.02, yawOffset: Math.PI, scaleY: 1.0, motion: "glance_back" },
+  crouching: { yOffset: -0.34, cameraY: 0.80, targetY: 0.70, bodyTiltX: 0.24, yawOffset: 0.0, scaleY: 0.78, motion: "crouch_pulse" },
+  jumping: { yOffset: 0.05, cameraY: 1.12, targetY: 0.96, bodyTiltX: -0.04, yawOffset: 0.0, scaleY: 1.02, motion: "jump_loop" },
+  dancing: { yOffset: -0.04, cameraY: 1.04, targetY: 0.90, bodyTiltX: 0.05, yawOffset: 0.0, scaleY: 0.96, motion: "dance_groove" },
+  all_fours: { yOffset: -0.42, cameraY: 0.72, targetY: 0.60, bodyTiltX: 0.68, yawOffset: 0.0, scaleY: 0.72, motion: "all_fours_shift" },
+  custom: { yOffset: -0.06, cameraY: 1.02, targetY: 0.90, bodyTiltX: 0.02, yawOffset: 0.0, scaleY: 0.97, motion: "idle" },
+};
+
 const EMOTION_PRESETS = {
   neutra: {
     tiltX: 0.0,
@@ -43,6 +54,8 @@ export class Sayuri3DStage {
     this.emotion = "neutra";
     this.outfitId = "base_only";
     this.baseVariant = "gotic";
+    this.posture = "standing";
+    this.zoomLevel = 1.0;
     this._variantTransitionToken = 0;
     this.speaking = false;
     this.mouthOpen = 0;
@@ -144,23 +157,29 @@ export class Sayuri3DStage {
 
   _fitModelToStage(model) {
     try {
+      model.updateMatrixWorld(true);
       const box = new THREE.Box3().setFromObject(model);
       if (box.isEmpty()) return;
       const size = new THREE.Vector3();
-      const center = new THREE.Vector3();
       box.getSize(size);
-      box.getCenter(center);
 
-      // Alinha a base do modelo em y = 0 e centraliza em X/Z
-      model.position.x -= center.x;
-      model.position.z -= center.z;
-      model.position.y -= box.min.y;
-
-      const maxDim = Math.max(size.x, size.y, size.z) || 1.7;
-      if (maxDim > 8 || maxDim < 0.15) {
-        const scale = 1.7 / maxDim;
-        model.scale.multiplyScalar(scale);
+      const heightRef = size.y > 0.001 ? size.y : Math.max(size.x, size.y, size.z);
+      if (heightRef > 0.001 && (heightRef < 1.2 || heightRef > 2.4)) {
+        const factor = 1.7 / heightRef;
+        model.scale.multiplyScalar(factor);
+        model.updateMatrixWorld(true);
       }
+
+      const fittedBox = new THREE.Box3().setFromObject(model);
+      const fittedCenter = new THREE.Vector3();
+      fittedBox.getCenter(fittedCenter);
+
+      model.position.x -= fittedCenter.x;
+      model.position.z -= fittedCenter.z;
+      model.position.y -= fittedBox.min.y;
+      model.updateMatrixWorld(true);
+
+      this.resizeToContainer();
       this.setFraming("full");
     } catch (e) {
       console.warn("[Sayuri3D] Falha ao ajustar bounds:", e);
@@ -229,6 +248,7 @@ export class Sayuri3DStage {
 
   _buildWardrobeLayers() {
     this.wardrobeGroup = new THREE.Group();
+    this.wardrobeGroup.visible = false;
     this.layerMeshes = {};
 
     const topCasual = new THREE.Mesh(
@@ -300,10 +320,34 @@ export class Sayuri3DStage {
     this.outfitId = outfitId || "base_only";
     const found = this.outfits.find((o) => o.id === this.outfitId);
     const activeLayers = new Set(found && Array.isArray(found.layers) ? found.layers : []);
+    let hasVisibleLayer = false;
     Object.entries(this.layerMeshes).forEach(([key, mesh]) => {
-      mesh.visible = activeLayers.has(key);
+      const isActive = activeLayers.has(key);
+      mesh.visible = isActive;
+      if (isActive) hasVisibleLayer = true;
     });
+    if (this.wardrobeGroup) {
+      this.wardrobeGroup.visible = hasVisibleLayer;
+    }
     if (found && found.mesh_url) {
+      const urlLower = String(found.mesh_url).toLowerCase();
+      if (this._variantUrls) {
+        if (this.outfitId === "gotic_170" || urlLower.includes("gotic")) {
+          this._variantUrls.gotic = found.mesh_url;
+          if (typeof this.setBaseVariant === "function") {
+            this.setBaseVariant("gotic", { smooth: false });
+          }
+          return;
+        }
+        if (this.outfitId === "base_only" || urlLower.includes("base_170")) {
+          this._variantUrls.adulto = found.mesh_url;
+          this._variantUrls.base = found.mesh_url;
+          if (typeof this.setBaseVariant === "function") {
+            this.setBaseVariant("adulto", { smooth: false });
+          }
+          return;
+        }
+      }
       this._tryLoadOutfitMesh(found.mesh_url);
     } else {
       this._tryLoadOutfitMesh(null);
@@ -367,10 +411,12 @@ export class Sayuri3DStage {
       this.camera.lookAt(0, 0.92, 0);
       return;
     }
-    const zoom = Math.max(0.5, Math.min(2.5, Number(modeOrZoom) || 1));
+    const zoom = Math.max(0.4, Math.min(2.5, Number(modeOrZoom) || 1));
+    this.zoomLevel = zoom;
+    const pose = POSTURE_PRESETS[this.posture] || POSTURE_PRESETS.standing;
     const baseZ = 3.85 / zoom;
-    this.camera.position.set(0, 1.05, baseZ);
-    this.camera.lookAt(0, 0.92, 0);
+    this.camera.position.set(0, pose.cameraY, baseZ);
+    this.camera.lookAt(0, pose.targetY, 0);
   }
 
   resizeToContainer() {
@@ -382,7 +428,98 @@ export class Sayuri3DStage {
     this.renderer.setSize(w, h);
   }
 
+  _ensureMotionState() {
+    if (!this._learnedPoses) this._learnedPoses = {};
+    if (!this._motionContext) {
+      this._motionContext = { hasOthers: false, isTechnical: false, intimateAllowed: true };
+    }
+    if (!this._motionAnim) {
+      this._motionAnim = { yaw: 0.0, swayX: 0.0, scaleY: 1.0, jumpOffsetY: 0.0, extraTiltX: 0.0 };
+    }
+  }
+
+  setContextAwareness(ctx = {}) {
+    this._ensureMotionState();
+    this._motionContext = {
+      hasOthers: Boolean(ctx.hasOthers || ctx.thirdPartyPresent || ctx.publicContext),
+      isTechnical: Boolean(ctx.isTechnical || ctx.technicalMode),
+      intimateAllowed: ctx.intimateAllowed !== false,
+    };
+    return this._motionContext;
+  }
+
+  learnPose(name, spec = {}) {
+    this._ensureMotionState();
+    const cleanName = String(name || "").trim().toLowerCase().replace(/[^a-z0-9_-]+/g, "_");
+    if (!cleanName) return null;
+    const entry = {
+      yOffset: typeof spec.yOffset === "number" ? spec.yOffset : 0.0,
+      cameraY: typeof spec.cameraY === "number" ? spec.cameraY : 1.02,
+      targetY: typeof spec.targetY === "number" ? spec.targetY : 0.90,
+      bodyTiltX: typeof spec.bodyTiltX === "number" ? spec.bodyTiltX : 0.0,
+      yawOffset: typeof spec.yawOffset === "number" ? spec.yawOffset : 0.0,
+      scaleY: typeof spec.scaleY === "number" ? spec.scaleY : 1.0,
+      motion: typeof spec.motion === "string" ? spec.motion : "idle",
+      intimate: Boolean(spec.intimate),
+    };
+    this._learnedPoses[cleanName] = entry;
+    return { name: cleanName, ...entry };
+  }
+
+  applyLearnedPose(name) {
+    this._ensureMotionState();
+    const cleanName = String(name || "").trim().toLowerCase().replace(/[^a-z0-9_-]+/g, "_");
+    const entry = this._learnedPoses[cleanName];
+    if (!entry) return this.setPosture("standing");
+    if (entry.intimate && (this._motionContext.hasOthers || this._motionContext.isTechnical || !this._motionContext.intimateAllowed)) {
+      return this.setPosture("standing");
+    }
+    POSTURE_PRESETS[cleanName] = {
+      yOffset: entry.yOffset,
+      cameraY: entry.cameraY,
+      targetY: entry.targetY,
+      bodyTiltX: entry.bodyTiltX,
+      yawOffset: entry.yawOffset,
+      scaleY: entry.scaleY,
+      motion: entry.motion,
+    };
+    this.posture = cleanName;
+    return this.posture;
+  }
+
+  setPosture(posture = "standing", opts = {}) {
+    this._ensureMotionState();
+    const rawKey = String(posture || "standing").toLowerCase().trim();
+    const intimatePoses = new Set(["all_fours", "turned_back"]);
+    if (
+      (opts.intimate || intimatePoses.has(rawKey)) &&
+      (this._motionContext.hasOthers || this._motionContext.isTechnical || !this._motionContext.intimateAllowed)
+    ) {
+      this.posture = "standing";
+      return this.posture;
+    }
+    const key = POSTURE_PRESETS[rawKey] ? rawKey : "standing";
+    this.posture = key;
+    return this.posture;
+  }
+
+  _bindWheelZoom() {
+    if (!this.container || typeof this.container.addEventListener !== "function") return;
+    this.container.addEventListener(
+      "wheel",
+      (ev) => {
+        if (typeof ev.preventDefault === "function") ev.preventDefault();
+        const delta = ev.deltaY > 0 ? -0.12 : 0.12;
+        const nextZoom = Math.max(0.4, Math.min(2.5, Number((this.zoomLevel + delta).toFixed(2))));
+        this.zoomLevel = nextZoom;
+        this.setFraming(nextZoom);
+      },
+      { passive: false }
+    );
+  }
+
   _bindResize() {
+    this._bindWheelZoom();
     window.addEventListener("resize", () => this.resizeToContainer());
     if (typeof ResizeObserver !== "undefined" && this.container) {
       const ro = new ResizeObserver(() => this.resizeToContainer());
@@ -395,9 +532,50 @@ export class Sayuri3DStage {
     const elapsed = this.clock.getElapsedTime();
     const preset = EMOTION_PRESETS[this.emotion] || EMOTION_PRESETS.neutra;
 
+    this._ensureMotionState();
+    const m = this._motionAnim;
+    const mode = preset.motion || "idle";
+    let targetYaw = preset.yawOffset || 0.0;
+    let targetSwayX = 0.0;
+    let targetScaleY = preset.scaleY || 1.0;
+    let targetJumpY = 0.0;
+    let targetExtraTiltX = preset.bodyTiltX || 0.0;
+
+    if (mode === "dance_groove") {
+      targetSwayX = Math.sin(elapsed * 3.4) * 0.14;
+      targetYaw += Math.sin(elapsed * 2.2) * 0.45;
+      targetJumpY = Math.abs(Math.sin(elapsed * 4.4)) * 0.06;
+      targetScaleY = 0.95 + Math.abs(Math.sin(elapsed * 4.4)) * 0.05;
+      targetExtraTiltX += Math.sin(elapsed * 3.4) * 0.06;
+    } else if (mode === "jump_loop") {
+      const cycle = Math.abs(Math.sin(elapsed * 3.2));
+      targetJumpY = cycle * 0.24;
+      targetScaleY = 0.88 + cycle * 0.16;
+    } else if (mode === "crouch_pulse") {
+      targetJumpY = Math.sin(elapsed * 2.4) * 0.025;
+      targetScaleY = 0.77 + Math.sin(elapsed * 2.4) * 0.02;
+    } else if (mode === "all_fours_shift") {
+      targetSwayX = Math.sin(elapsed * 1.9) * 0.05;
+      targetJumpY = Math.sin(elapsed * 2.2) * 0.02;
+    } else if (mode === "glance_back") {
+      targetYaw += Math.sin(elapsed * 1.1) * 0.14;
+    } else {
+      targetSwayX = Math.sin(elapsed * 1.25) * 0.025;
+      targetYaw += Math.sin(elapsed * 0.85) * 0.06;
+    }
+
+    m.yaw = THREE.MathUtils.lerp(m.yaw, targetYaw, 0.08);
+    m.swayX = THREE.MathUtils.lerp(m.swayX, targetSwayX, 0.08);
+    m.scaleY = THREE.MathUtils.lerp(m.scaleY, targetScaleY, 0.08);
+    m.jumpOffsetY = THREE.MathUtils.lerp(m.jumpOffsetY, targetJumpY, 0.12);
+    m.extraTiltX = THREE.MathUtils.lerp(m.extraTiltX, targetExtraTiltX, 0.08);
+
     const breath = Math.sin(elapsed * preset.breathSpeed) * 0.015;
-    this.avatarRoot.position.y = breath;
-    this.avatarRoot.rotation.x = THREE.MathUtils.lerp(this.avatarRoot.rotation.x, preset.tiltX, 0.08);
+    this.avatarRoot.position.x = m.swayX;
+    this.avatarRoot.position.y = (preset.yOffset || 0.0) + m.jumpOffsetY + breath;
+    this.avatarRoot.scale.y = m.scaleY;
+    this.avatarRoot.rotation.y = m.yaw;
+    this.avatarRoot.rotation.x = THREE.MathUtils.lerp(this.avatarRoot.rotation.x, preset.tiltX + m.extraTiltX, 0.08);
     this.avatarRoot.rotation.z = THREE.MathUtils.lerp(this.avatarRoot.rotation.z, preset.tiltZ, 0.08);
 
     this.mouthOpen = THREE.MathUtils.lerp(this.mouthOpen, this._computeMouthLevel(elapsed), 0.25);
@@ -432,10 +610,17 @@ export class Sayuri3DStage {
 
   async setBaseVariant(variantKey = "gotic", { smooth = true } = {}) {
     const normalized = (variantKey || "gotic").toLowerCase().trim();
-    const targetKey = (normalized === "adulto" || normalized === "base" || normalized === "intimo") ? "adulto" : "gotic";
-    const urls = this._variantUrls || {
-      gotic: "/avatar3d/base/sayuri_base_gotic_170.glb",
-      adulto: "/avatar3d/base/sayuri_base_170.glb",
+    const targetKey =
+      normalized === "exp_rig" || normalized === "experiment"
+        ? "exp_rig"
+        : (normalized === "adulto" || normalized === "base" || normalized === "intimo")
+          ? "adulto"
+          : "gotic";
+    const urls = {
+      ...(this._variantUrls || {}),
+      gotic: (this._variantUrls && this._variantUrls.gotic) || "/avatar3d/base/sayuri_base_gotic_170.glb",
+      adulto: (this._variantUrls && this._variantUrls.adulto) || "/avatar3d/base/sayuri_base_170.glb",
+      exp_rig: "/avatar3d/experiments/sayuri_3d_expression_rig/sayuri_exp_170.glb",
     };
     const url = urls[targetKey] || urls.gotic;
     const token = ++this._variantTransitionToken;

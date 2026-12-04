@@ -146,6 +146,36 @@ class ContextBundle:
     source_path: Path | None = None
 
 
+def _read_available_ram_mb() -> int | None:
+    try:
+        with open("/proc/meminfo", "r", encoding="utf-8") as fh:
+            for line in fh:
+                if line.startswith("MemAvailable:"):
+                    parts = line.split()
+                    if len(parts) >= 2 and parts[1].isdigit():
+                        return int(parts[1]) // 1024
+    except Exception:
+        return None
+    return None
+
+
+def _should_force_light_from_tuning(has_web_snippet: bool) -> bool:
+    if has_web_snippet:
+        return False
+    tuning_file = Path(__file__).resolve().parents[2] / "memory" / "runtime_tuning.json"
+    if not tuning_file.exists():
+        return False
+    try:
+        data = json.loads(tuning_file.read_text(encoding="utf-8"))
+        if not isinstance(data, dict) or not data.get("force_light_on_low_ram"):
+            return False
+        threshold = int(data.get("low_ram_threshold_mb", 1800))
+        avail = _read_available_ram_mb()
+        return isinstance(avail, int) and avail < threshold
+    except Exception:
+        return False
+
+
 def _is_casual_short_turn(text: str) -> bool:
     clean = re.sub(r"[^\w\sáàâãéêíóôõúçÁÀÂÃÉÊÍÓÔÕÚÇ]", "", (text or "").strip().lower())
     if not clean:
@@ -378,7 +408,7 @@ def _periodo_do_dia(dt: datetime) -> str:
 class HybridSayuriEngine:
     def __init__(
         self,
-        initial_mode: ModeType = "aberto",
+        initial_mode: ModeType = "local",
         local_model: str = DEFAULT_LOCAL_MODEL,
         ollama_url: str = DEFAULT_OLLAMA_URL,
         memory_path: Path | None = None,
@@ -561,7 +591,7 @@ class HybridSayuriEngine:
                 _cog_guidance, _cog_meta = ("", {"topic": "general"})
         mode = force_mode or self.mode
         clean_msg = (user_message or "").strip()
-        light = _is_casual_short_turn(clean_msg) and not web_snippet
+        light = (_is_casual_short_turn(clean_msg) or _should_force_light_from_tuning(bool(web_snippet))) and not web_snippet
 
         bundle = load_context_bundle(self.memory_path, light=light)
         t_ctx = time.perf_counter() - t0

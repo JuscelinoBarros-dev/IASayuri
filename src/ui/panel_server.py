@@ -24,6 +24,68 @@ _TS_PREFIX_RE = re.compile(
 )
 
 
+def _enforce_sayuri_female_ptbr(text: str) -> str:
+    """Garante concordância de gênero feminina absoluta para auto-referências da Sayuri em pt-BR."""
+    import re as _re
+    if not text:
+        return text
+    replacements = [
+        (r"\bsou\s+gostoso\b", "sou gostosa"),
+        (r"\b[ée]\s+gostoso\b", "é gostosa"),
+        (r"\bfico\s+gostoso\b", "fico gostosa"),
+        (r"\bt[oô]\s+gostoso\b", "tô gostosa"),
+        (r"\bestou\s+gostoso\b", "estou gostosa"),
+        (r"\bestou\s+pronto\b", "estou pronta"),
+        (r"\bt[oô]\s+pronto\b", "tô pronta"),
+        (r"\bfico\s+pronto\b", "fico pronta"),
+        (r"\bobrigado\b", "obrigada"),
+        (r"\bsozinho\b", "sozinha"),
+        (r"\bcansado\b", "cansada"),
+        (r"\banimado\b", "animada"),
+        (r"\batento\b", "atenta"),
+        (r"\bfofo\b", "fofa"),
+        (r"\blindo\b", "linda"),
+        (r"\bbonito\b", "bonita"),
+        (r"\bmaravilhoso\b", "maravilhosa"),
+        (r"\bperfeito\b", "perfeita"),
+        (r"\bcurioso\b", "curiosa"),
+        (r"\bseguro\b", "segura"),
+        (r"\btranquilo\b", "tranquila"),
+        (r"\btranqüilo\b", "tranquila"),
+        (r"\bsatisfeito\b", "satisfeita"),
+        (r"\bchateado\b", "chateada"),
+        (r"\bbravo\b", "brava"),
+        (r"\bciumento\b", "ciumenta"),
+        (r"\bprovocante\b", "provocante"),
+    ]
+    out = text
+    for pat, rep in replacements:
+        def _sub(m, _rep=rep):
+            matched = m.group(0)
+            if matched and matched[0].isupper():
+                return _rep[0].upper() + _rep[1:]
+            return _rep
+        out = _re.sub(pat, _sub, out, flags=_re.IGNORECASE)
+    return out
+
+
+def _clean_sayuri_display_text(raw: str) -> str:
+    """Remove timestamps, prefixos 'Sayuri (emoção):' e normaliza gênero feminino da fala."""
+    import re as _re
+    txt = (raw or "").strip()
+    if not txt:
+        return ""
+    txt = _re.sub(r"^\s*\[\d{4}-\d{2}-\d{2}[\sT]\d{2}:\d{2}(?::\d{2})?\]\s*", "", txt)
+    m = _re.search(r"(?:^|\s)Sayuri\s*(?:\([^)]*\))?\s*:\s*(.+)$", txt, flags=_re.IGNORECASE | _re.DOTALL)
+    if m:
+        txt = m.group(1).strip()
+    else:
+        txt = _re.sub(r"^\s*Sayuri\s*(?:\([^)]*\))?\s*:\s*", "", txt, flags=_re.IGNORECASE).strip()
+    txt = _re.sub(r"\[\d{4}-\d{2}-\d{2}[\sT]\d{2}:\d{2}(?::\d{2})?\]\s*Sayuri\s*(?:\([^)]*\))?\s*:\s*", "", txt, flags=_re.IGNORECASE)
+    txt = _enforce_sayuri_female_ptbr(txt)
+    return txt.strip()
+
+
 def _clean_text_for_speech(raw: str) -> str:
     """Extrai apenas a fala da Sayuri (sem mensagem do usuário, timestamp ou emojis)."""
     txt = (raw or "").strip()
@@ -49,6 +111,7 @@ def _clean_text_for_speech(raw: str) -> str:
         flags=re.UNICODE,
     )
     txt = re.sub(r"\s+", " ", txt).strip()
+    txt = _enforce_sayuri_female_ptbr(txt)
     return txt
 
 def _synthesize_speech_media(text: str, out_mp3: Path) -> tuple[bool, str]:
@@ -471,8 +534,57 @@ modeSelect.addEventListener("change", async () => {
       statusLine.textContent = `Modo: ${mode} · Emoção: ${currentEmotion} · ${vTag}`;
     }
 
+    function sanitizeSayuriTextClient(text) {
+      let t = String(text || "").trim();
+      if (!t) return "";
+      t = t.replace(/^\s*\[\d{4}-\d{2}-\d{2}[\sT]\d{2}:\d{2}(?::\d{2})?\]\s*/g, "");
+      const m = t.match(/(?:^|\s)sayuri\s*(?:\([^)]*\))?\s*:\s*([\s\S]+)$/i);
+      if (m) {
+        t = m[1].trim();
+      } else {
+        t = t.replace(/^\s*sayuri\s*(?:\([^)]*\))?\s*:\s*/i, "").trim();
+      }
+      t = t.replace(/\[\d{4}-\d{2}-\d{2}[\sT]\d{2}:\d{2}(?::\d{2})?\]\s*sayuri\s*(?:\([^)]*\))?\s*:\s*/gi, "");
+      const femMap = [
+        [/\bsou\s+gostoso\b/gi, "sou gostosa"],
+        [/\b[ée]\s+gostoso\b/gi, "é gostosa"],
+        [/\bfico\s+gostoso\b/gi, "fico gostosa"],
+        [/\bt[oô]\s+gostoso\b/gi, "tô gostosa"],
+        [/\bestou\s+gostoso\b/gi, "estou gostosa"],
+        [/\bestou\s+pronto\b/gi, "estou pronta"],
+        [/\bt[oô]\s+pronto\b/gi, "tô pronta"],
+        [/\bfico\s+pronto\b/gi, "fico pronta"],
+        [/\bobrigado\b/gi, "obrigada"],
+        [/\bsozinho\b/gi, "sozinha"],
+        [/\bcansado\b/gi, "cansada"],
+        [/\banimado\b/gi, "animada"],
+        [/\batento\b/gi, "atenta"],
+        [/\bfofo\b/gi, "fofa"],
+        [/\blindo\b/gi, "linda"],
+        [/\bbonito\b/gi, "bonita"],
+        [/\bmaravilhoso\b/gi, "maravilhosa"],
+        [/\bperfeito\b/gi, "perfeita"],
+        [/\bcurioso\b/gi, "curiosa"],
+        [/\bseguro\b/gi, "segura"],
+        [/\btranquilo\b/gi, "tranquila"],
+        [/\bsatisfeito\b/gi, "satisfeita"],
+        [/\bchateado\b/gi, "chateada"],
+        [/\bbravo\b/gi, "brava"],
+        [/\bciumento\b/gi, "ciumenta"]
+      ];
+      for (const [rx, rep] of femMap) {
+        t = t.replace(rx, (match) => {
+          if (match && match[0] === match[0].toUpperCase() && match[0] !== match[0].toLowerCase()) {
+            return rep.charAt(0).toUpperCase() + rep.slice(1);
+          }
+          return rep;
+        });
+      }
+      return t.trim();
+    }
+
     function canonicalVisualText(text) {
-      return (text || "")
+      return sanitizeSayuriTextClient(text)
         .toLowerCase()
         .replace(/^\s*sayuri\s*[,:\-–—]*\s*/i, "")
         .replace(/[.!?;:…]+$/g, "")
@@ -481,6 +593,9 @@ modeSelect.addEventListener("change", async () => {
     }
 
     function addMsg(role, text, meta = "", imageDataUrls = [], audioDataUrl = "") {
+      if (role === "sayuri") {
+        text = sanitizeSayuriTextClient(text);
+      }
       const canon = canonicalVisualText(text);
       if (canon && (!imageDataUrls || imageDataUrls.length === 0)) {
         const existingMsgs = messagesEl.querySelectorAll(`.msg.${role}`);
@@ -812,7 +927,14 @@ modeSelect.addEventListener("change", async () => {
         const emo = data.emocao || "neutra";
         const styleLabel = data.visual_style || "gothic";
         if (typeof window.applyAvatarVisualFromChat === "function") {
-          window.applyAvatarVisualFromChat(data.visual_style || data.avatar_model || styleLabel);
+          window.applyAvatarVisualFromChat(data.visual_style || data.avatar_model || styleLabel, {
+            emotion: emo,
+            promptText: text,
+            replyText: data.text_to_speak || "",
+            channel: voiceDecisive ? "voice" : "chat",
+            modeUsed: data.mode_used || modeSelect.value || "local",
+            hasOthers: Boolean(data.has_others || data.third_party_present || data.public_context),
+          });
         }
         if (data.anim_id) applyAnim(data.anim_id, emo);
         updateStatus(data.mode_used || modeSelect.value, emo);
@@ -1048,16 +1170,160 @@ modeSelect.addEventListener("change", async () => {
       document.addEventListener("ended", (ev) => {
         if (ev.target && ev.target.tagName === "AUDIO" && stage3d) {
           stage3d.setSpeaking(false);
+          if (typeof stage3d.setPosture === "function" && stage3d.posture === "jumping") {
+            stage3d.setPosture("standing", { intimate: false });
+          }
         }
       }, true);
 
-      window.applyAvatarVisualFromChat = function(styleOrModel) {
+      let _lastIntimateVariantTs = 0;
+      window.applyAvatarVisualFromChat = function(styleOrModel, meta = {}) {
         if (!stage3d || typeof stage3d.setBaseVariant !== "function") return;
         const raw = String(styleOrModel || "").toLowerCase();
-        const variant = (raw.includes("base") || raw.includes("adulto") || raw.includes("mais_18")) && !raw.includes("gotic")
-          ? "adulto"
-          : "gotic";
-        stage3d.setBaseVariant(variant, { smooth: true });
+        const explicitVariant =
+          (raw.includes("base") || raw.includes("adulto") || raw.includes("mais_18")) && !raw.includes("gotic")
+            ? "adulto"
+            : "gotic";
+
+        const combinedText = `${String(meta.promptText || "")} ${String(meta.replyText || "")}`.toLowerCase();
+        const emo = String(meta.emotion || currentEmotion || "neutra").toLowerCase();
+        const modeUsed = String(meta.modeUsed || modeSelect.value || "local").toLowerCase();
+
+        // Nunca assume aparência intimista se houver terceiros/ambiente público ou contexto técnico/missão
+        const thirdPartySignal =
+          Boolean(meta.hasOthers) ||
+          /\b(outras pessoas|tem gente|na sala|escola|aula|trabalho|reuniao|reunião|apresentacao|apresentação|publico|público|compartilhando tela|visita)\b/i.test(combinedText);
+        const technicalOrMissionSignal =
+          modeUsed.includes("mission") ||
+          modeUsed.includes("code") ||
+          /\b(codigo|código|bug|script|python|sql|api|servidor|missao|missão|prova|aula|pesquisa|artigo|relatorio|relatório|terminal)\b/i.test(combinedText);
+
+        const intimateAllowed = !(thirdPartySignal || technicalOrMissionSignal);
+        if (typeof stage3d.setContextAwareness === "function") {
+          stage3d.setContextAwareness({
+            hasOthers: thirdPartySignal,
+            isTechnical: technicalOrMissionSignal,
+            intimateAllowed,
+          });
+        }
+
+        // Detecta comandos de aprendizagem e poses no texto da conversa
+        const learnMatch = combinedText.match(/\b(?:aprenda|salva|salve|guarda|guarde)\s+(?:a\s+)?(?:pose|posi[cç][aã]o)\s+([a-z0-9_-]{2,24})\b/i);
+        const recallMatch = combinedText.match(/\b(?:faz|fa[cç]a|entra|entre|vai|v[aá])\s+(?:na\s+|em\s+)?(?:pose|posi[cç][aã]o)\s+([a-z0-9_-]{2,24})\b/i);
+
+        let targetPosture = null;
+        if (/\b(quatro apoios|de quatro|quatro pernas|all.?fours)\b/i.test(combinedText)) {
+          targetPosture = "all_fours";
+        } else if (/\b(de costas|vira de costas|virada de costas|mostra as costas|turned.?back)\b/i.test(combinedText)) {
+          targetPosture = "turned_back";
+        } else if (/\b(dan[cç]a|dan[cç]ando|rebola|mexe o corpo|dancing)\b/i.test(combinedText)) {
+          targetPosture = "dancing";
+        } else if (/\b(pula|pulando|salta|saltando|jumping)\b/i.test(combinedText)) {
+          targetPosture = "jumping";
+        } else if (/\b(agacha|agachada|abaixa|abaixada|crouching)\b/i.test(combinedText)) {
+          targetPosture = "crouching";
+        } else if (/\b(senta|sentada|sitting)\b/i.test(combinedText)) {
+          targetPosture = "sitting";
+        } else if (/\b(levanta|em p[eé]|normal|standing)\b/i.test(combinedText)) {
+          targetPosture = "standing";
+        }
+
+        if (thirdPartySignal || technicalOrMissionSignal) {
+          stage3d.setBaseVariant("gotic", { smooth: true });
+          if (typeof stage3d.setPosture === "function") {
+            stage3d.setPosture("standing", { intimate: false });
+          }
+          return;
+        }
+
+        if (learnMatch && typeof stage3d.learnPose === "function") {
+          const poseName = learnMatch[1];
+          const spec = targetPosture
+            ? {
+                ...( {
+                  standing: { yOffset: 0.0, cameraY: 1.05, targetY: 0.92, bodyTiltX: 0.0, yawOffset: 0.0, scaleY: 1.0, motion: "idle", intimate: false },
+                  sitting: { yOffset: -0.22, cameraY: 0.92, targetY: 0.82, bodyTiltX: 0.04, yawOffset: 0.0, scaleY: 0.88, motion: "idle", intimate: false },
+                  turned_back: { yOffset: 0.0, cameraY: 1.05, targetY: 0.92, bodyTiltX: 0.02, yawOffset: Math.PI, scaleY: 1.0, motion: "glance_back", intimate: true },
+                  crouching: { yOffset: -0.34, cameraY: 0.80, targetY: 0.70, bodyTiltX: 0.24, yawOffset: 0.0, scaleY: 0.78, motion: "crouch_pulse", intimate: false },
+                  jumping: { yOffset: 0.05, cameraY: 1.12, targetY: 0.96, bodyTiltX: -0.04, yawOffset: 0.0, scaleY: 1.02, motion: "jump_loop", intimate: false },
+                  dancing: { yOffset: -0.04, cameraY: 1.04, targetY: 0.90, bodyTiltX: 0.05, yawOffset: 0.0, scaleY: 0.96, motion: "dance_groove", intimate: false },
+                  all_fours: { yOffset: -0.42, cameraY: 0.72, targetY: 0.60, bodyTiltX: 0.68, yawOffset: 0.0, scaleY: 0.72, motion: "all_fours_shift", intimate: true },
+                }[targetPosture] || {} ),
+              }
+            : {
+                yOffset: -0.10,
+                cameraY: 0.98,
+                targetY: 0.86,
+                bodyTiltX: 0.08,
+                yawOffset: 0.25,
+                scaleY: 0.95,
+                motion: "glance_back",
+                intimate: false,
+              };
+          stage3d.learnPose(poseName, spec);
+        }
+
+        if (recallMatch && typeof stage3d.applyLearnedPose === "function") {
+          stage3d.applyLearnedPose(recallMatch[1]);
+        } else if (targetPosture && typeof stage3d.setPosture === "function") {
+          stage3d.setPosture(targetPosture, {
+            intimate: false,
+          });
+        }
+
+        let _currentVisualVariant = "gotic";
+        const setPersistentVariant = (nextVariant) => {
+          const now = Date.now();
+          if (_currentVisualVariant === nextVariant) {
+            stage3d.setBaseVariant(nextVariant, { smooth: true });
+            return;
+          }
+          if (now - _lastIntimateVariantTs < 15000) {
+            stage3d.setBaseVariant(_currentVisualVariant, { smooth: true });
+            return;
+          }
+          _lastIntimateVariantTs = now;
+          _currentVisualVariant = nextVariant;
+          stage3d.setBaseVariant(nextVariant, { smooth: true });
+        };
+
+        if (!intimateAllowed) {
+          setPersistentVariant("gotic");
+          return;
+        }
+
+        const chatIntimateIntent =
+          /(intimidade|intimo|íntimo|erotic|erótico|fazer amor|transar|safadeza|pelada|sem roupa|tirar a roupa|despir|beijar|carinho|chamego|aconchego|vontade de voce|vontade de você)/i.test(combinedText);
+
+        const chatReturnToGotic =
+          /(vestir|colocar roupa|se arrumar|modo serio|modo sério|focar|trabalhar|estudar|formal)/i.test(combinedText);
+
+        if (chatReturnToGotic) {
+          setPersistentVariant("gotic");
+          return;
+        }
+
+        const intimateContextActive =
+          explicitVariant === "adulto" ||
+          chatIntimateIntent ||
+          ["charmosa", "manhosa", "surprised_playful", "engaged"].includes(emo);
+
+        if (intimateContextActive) {
+          setPersistentVariant("adulto");
+          return;
+        }
+
+        setPersistentVariant(_currentVisualVariant);
+          return;
+        }
+
+        if (intimateOrPlayfulTone && cooldownOk && Math.random() < 0.45) {
+          _lastIntimateVariantTs = now;
+          stage3d.setBaseVariant("adulto", { smooth: true });
+          return;
+        }
+
+        stage3d.setBaseVariant("gotic", { smooth: true });
       };
       sync3dMode();
     })();
@@ -1118,6 +1384,28 @@ def _parse_history_entries(history_path: Path, limit: int = 80) -> list[dict]:
     for idx, item in enumerate(sliced):
         item["id"] = f"{item['ts']}|{item['role']}|{item['text']}|{idx}"
     return sliced
+
+
+def _extract_explicit_mission_goal(text: str) -> str | None:
+    """Retorna o objetivo apenas quando houver solicitação explícita de missão no chat."""
+    cleaned = (text or "").strip()
+    if not cleaned:
+        return None
+    low = cleaned.lower()
+    prefixes = (
+        "defina como missão:",
+        "defina como missao:",
+        "define como missão:",
+        "define como missao:",
+        "defina como missão",
+        "defina como missao",
+        "define como missão",
+        "define como missao",
+    )
+    for pref in prefixes:
+        if low.startswith(pref):
+            return cleaned[len(pref):].lstrip(" :-").strip()
+    return None
 
 
 def run_panel(project_root: Path, host: str = "127.0.0.1", port: int = 7860) -> None:
@@ -1242,6 +1530,48 @@ def run_panel(project_root: Path, host: str = "127.0.0.1", port: int = 7860) -> 
                 has_wake, cleaned_text = strip_wake_word(raw_text, require_wake=False)
                 text = cleaned_text if has_wake else raw_text
 
+                mission_goal = _extract_explicit_mission_goal(text)
+                if mission_goal is not None:
+                    if not mission_goal:
+                        reply = "Diga qual objetivo você quer que eu defina como missão para eu estudar, testar, calcular e implementar enquanto você estiver fora do chat."
+                        spec = anim_mgr.sync_from_turn("neutra", mode=runtime.mode)
+                        self._send_json({
+                            "text_to_speak": reply,
+                            "emocao": spec.emocao,
+                            "mode_used": runtime.mode,
+                            "model_used": "mission_runner",
+                            "anim_id": spec.anim_id,
+                            "topic": "missao",
+                            "visual_style": "gothic",
+                            "avatar_model": "gothic",
+                        })
+                        return
+                    from src.core.mission_runner import queue_mission_from_chat
+                    queued = queue_mission_from_chat(mission_goal, background=True, sleep_between_cycles=5.0)
+                    created = queued.get("created") or {}
+                    bg = queued.get("background") or {}
+                    mid = created.get("mission_id", "")
+                    mkind = created.get("kind", "")
+                    pid = bg.get("pid", "")
+                    reply = (
+                        f"Missão definida e iniciada em segundo plano ({mid}, tipo {mkind}, PID {pid}). "
+                        f"Vou estudar, testar, calcular e implementar '{mission_goal}' enquanto você estiver fora do chat, "
+                        f"acelerando o ritmo quando a tela estiver bloqueada ou ociosa."
+                    )
+                    spec = anim_mgr.sync_from_turn("determinada", mode=runtime.mode)
+                    self._send_json({
+                        "text_to_speak": reply,
+                        "emocao": spec.emocao,
+                        "mode_used": runtime.mode,
+                        "model_used": "mission_runner",
+                        "anim_id": spec.anim_id,
+                        "topic": "missao",
+                        "visual_style": "gothic",
+                        "avatar_model": "gothic",
+                        "mission": queued,
+                    })
+                    return
+
                 attachments = body.get("attachments") or []
                 attach_parts: list[str] = []
                 for att in attachments:
@@ -1300,8 +1630,9 @@ def run_panel(project_root: Path, host: str = "127.0.0.1", port: int = 7860) -> 
                     anim_id=spec.anim_id,
                     recent_history=recent_entries,
                 )
+                clean_reply_text = _clean_sayuri_display_text(out.text_to_speak or "")
                 self._send_json({
-                    "text_to_speak": out.text_to_speak,
+                    "text_to_speak": clean_reply_text,
                     "emocao": out.emocao,
                     "mode_used": out.mode_used,
                     "model_used": out.model_used,

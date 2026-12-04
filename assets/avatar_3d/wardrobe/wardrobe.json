@@ -5,33 +5,15 @@
   "outfits": [
     {
       "id": "base_only",
-      "label": "Corpo Base (1,70m)",
+      "label": "Modelo Base (Menos Roupa)",
       "layers": [],
-      "mesh_url": null
+      "mesh_url": "/avatar3d/base/sayuri_base_170.glb"
     },
     {
       "id": "gotic_170",
-      "label": "Sayuri Gótica (1,70m)",
+      "label": "Modelo Gótico (Mais Roupa)",
       "layers": [],
       "mesh_url": "/avatar3d/base/sayuri_base_gotic_170.glb"
-    },
-    {
-      "id": "casual",
-      "label": "Conjunto Casual",
-      "layers": ["top_casual", "bottom_casual"],
-      "mesh_url": null
-    },
-    {
-      "id": "charme",
-      "label": "Traje Charme",
-      "layers": ["vestido_charme", "acessorio_charme"],
-      "mesh_url": null
-    },
-    {
-      "id": "noturno",
-      "label": "Visual Noturno",
-      "layers": ["conjunto_noturno"],
-      "mesh_url": null
     }
   ]
 }

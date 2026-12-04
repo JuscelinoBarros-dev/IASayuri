@@ -4,6 +4,8 @@ import json
 import math
 import queue
 import threading
+import shutil
+import subprocess
 import time
 from pathlib import Path
 import tkinter as tk
@@ -46,6 +48,16 @@ class FloatingSayuriAvatar:
         self.manual_file = self.project_root / "memory" / "floating_avatar_manual.json"
         self.presence_file = self.project_root / "memory" / "chat_ui_presence.json"
         self._hidden_for_chat: bool = False
+        self.current_posture: str = "standing"
+        self.pose_target: str | None = None
+        self.projection_mode: str = "floating_window"
+        self.anchor_target: str | None = None
+        self.scale_zoom: float = 1.0
+        self._base_width: int = width
+        self._base_height: int = height
+        self.pointer_size: int = 10
+        self._pointer_item: int | None = None
+        self._last_corner_sync: float = 0.0
         self.presence_file = self.project_root / "memory" / "chat_ui_presence.json"
         self._hidden_for_chat: bool = False
 
@@ -123,6 +135,12 @@ class FloatingSayuriAvatar:
                 "emotion": self.current_emotion,
                 "activity": self.current_activity,
                 "vscode_context": self.current_context,
+                "posture": self.current_posture,
+                "pose_target": self.pose_target,
+                "projection_mode": self.projection_mode,
+                "anchor_target": self.anchor_target,
+                "scale_zoom": round(self.scale_zoom, 3),
+                "pointer_size": self.pointer_size,
                 "anim_id": self.current_anim_id,
                 "ts": time.time(),
             }
@@ -171,7 +189,9 @@ class FloatingSayuriAvatar:
             return None
         with Image.open(path) as raw:
             im = raw.convert("RGBA")
-            im.thumbnail((self.width - 20, self.height - 46), Image.Resampling.LANCZOS)
+            max_w = max(48, int((self._base_width - 20) * self.scale_zoom))
+            max_h = max(64, int((self._base_height - 46) * self.scale_zoom))
+            im.thumbnail((max_w, max_h), Image.Resampling.LANCZOS)
             if flashed:
                 im = ImageEnhance.Brightness(im).enhance(1.22)
             photo = ImageTk.PhotoImage(im)
@@ -194,8 +214,13 @@ class FloatingSayuriAvatar:
         if self._badge_item is not None:
             self.canvas.itemconfigure(
                 self._badge_item,
-                text=f"{self.current_emotion} · {self.current_activity}",
+                text=f"{self.current_emotion} · {self.current_activity} · {self.current_posture}",
             )
+        if self.canvas is not None and self._pointer_item is not None:
+            r = max(2, self.pointer_size // 2)
+            px = self.width - r - 6
+            py = 14
+            self.canvas.coords(self._pointer_item, px - r, py - r, px + r, py + r)
 
     def _poll_external_state_file(self) -> None:
         try:
@@ -224,6 +249,24 @@ class FloatingSayuriAvatar:
                 emo = self._normalize_emotion(data.get("emotion"))
                 act = str(data.get("activity") or "idle").lower()
                 ctx = str(data.get("vscode_context") or "coding")
+                posture = str(data.get("posture") or self.current_posture)
+                pose_target = data.get("pose_target")
+                proj_mode = str(data.get("projection_mode") or self.projection_mode)
+                anchor_target = data.get("anchor_target")
+                try:
+                    zoom_val = float(data.get("scale_zoom", self.scale_zoom))
+                    self.set_zoom(zoom_val)
+                except Exception:
+                    pass
+                try:
+                    ptr_val = int(data.get("pointer_size", self.pointer_size))
+                    self.pointer_size = max(4, min(16, ptr_val))
+                except Exception:
+                    pass
+                self.current_posture = posture
+                self.pose_target = str(pose_target) if pose_target is not None else None
+                self.projection_mode = proj_mode
+                self.anchor_target = str(anchor_target) if anchor_target is not None else None
                 if (emo, act, ctx) != (self.current_emotion, self.current_activity, self.current_context):
                     self._apply_state_now(emo, act, ctx)
         except Exception:
@@ -287,6 +330,7 @@ class FloatingSayuriAvatar:
         if not self.root:
             return
         self._sync_visibility_with_chat()
+        self._snap_to_active_window_corner()
         drained = False
         while not self._events.empty():
             emo, act, ctx = self._events.get_nowait()
@@ -319,7 +363,79 @@ class FloatingSayuriAvatar:
             return
         nx = self.root.winfo_x() + (event.x - self._drag_x)
         ny = self.root.winfo_y() + (event.y - self._drag_y)
+        self.projection_mode = "floating_window"
         self.root.geometry(f"+{nx}+{ny}")
+
+    def set_zoom(self, zoom: float) -> None:
+        clamped = max(0.4, min(2.5, float(zoom)))
+        if abs(clamped - self.scale_zoom) < 1e-3:
+            return
+        self.scale_zoom = clamped
+        self.width = max(96, int(round(self._base_width * self.scale_zoom)))
+        self.height = max(120, int(round(self._base_height * self.scale_zoom)))
+        self._photo_cache.clear()
+        if self.root is not None:
+            try:
+                self.root.geometry(f"{self.width}x{self.height}+{self.root.winfo_x()}+{self.root.winfo_y()}")
+            except Exception:
+                pass
+        if self.canvas is not None:
+            try:
+                self.canvas.configure(width=self.width, height=self.height)
+            except Exception:
+                pass
+        self._render_pose()
+
+    def _on_mouse_wheel(self, event: tk.Event) -> None:
+        delta = 0.0
+        if getattr(event, "num", None) == 4:
+            delta = 0.1
+        elif getattr(event, "num", None) == 5:
+            delta = -0.1
+        elif getattr(event, "delta", 0):
+            delta = 0.1 if event.delta > 0 else -0.1
+        if delta != 0.0:
+            self.set_zoom(self.scale_zoom + delta)
+            self._persist_state()
+
+    def _snap_to_active_window_corner(self) -> None:
+        if not self.root or self.projection_mode != "window_corner":
+            return
+        now = time.monotonic()
+        if (now - self._last_corner_sync) < 0.8:
+            return
+        self._last_corner_sync = now
+        xdotool = shutil.which("xdotool")
+        if not xdotool:
+            return
+        try:
+            win_id = subprocess.check_output([xdotool, "getactivewindow"], text=True, stderr=subprocess.DEVNULL).strip()
+            if not win_id:
+                return
+            geom_out = subprocess.check_output(
+                [xdotool, "getwindowgeometry", "--shell", win_id],
+                text=True,
+                stderr=subprocess.DEVNULL,
+            )
+            vals: dict[str, int] = {}
+            for line in geom_out.splitlines():
+                if "=" in line:
+                    k, v = line.split("=", 1)
+                    if k.strip() in {"X", "Y", "WIDTH", "HEIGHT"}:
+                        vals[k.strip()] = int(v.strip())
+            if {"X", "Y", "WIDTH", "HEIGHT"} <= set(vals):
+                corner = (self.anchor_target or "bottom_right").lower()
+                if "top_left" in corner:
+                    tx, ty = vals["X"] + 8, vals["Y"] + 8
+                elif "top_right" in corner:
+                    tx, ty = vals["X"] + vals["WIDTH"] - self.width - 8, vals["Y"] + 8
+                elif "bottom_left" in corner:
+                    tx, ty = vals["X"] + 8, vals["Y"] + vals["HEIGHT"] - self.height - 8
+                else:
+                    tx, ty = vals["X"] + vals["WIDTH"] - self.width - 8, vals["Y"] + vals["HEIGHT"] - self.height - 8
+                self.root.geometry(f"+{max(0, tx)}+{max(0, ty)}")
+        except Exception:
+            pass
 
     def run(self) -> None:
         root = tk.Tk()
@@ -350,6 +466,15 @@ class FloatingSayuriAvatar:
         self.canvas = canvas
 
         self._img_item = canvas.create_image(self.width // 2, self.height // 2 + 6, anchor="center")
+        r = max(2, self.pointer_size // 2)
+        self._pointer_item = canvas.create_oval(
+            self.width - r - 6 - r,
+            14 - r,
+            self.width - r - 6 + r,
+            14 + r,
+            fill="#a6e3a1",
+            outline="",
+        )
         self._badge_item = canvas.create_text(
             self.width // 2,
             14,
@@ -361,6 +486,9 @@ class FloatingSayuriAvatar:
         canvas.bind("<ButtonPress-1>", self._start_drag)
         canvas.bind("<B1-Motion>", self._do_drag)
         canvas.bind("<Double-Button-1>", lambda _e: root.destroy())
+        canvas.bind("<MouseWheel>", self._on_mouse_wheel)
+        canvas.bind("<Button-4>", self._on_mouse_wheel)
+        canvas.bind("<Button-5>", self._on_mouse_wheel)
 
         self._apply_state_now(self.current_emotion, self.current_activity, self.current_context)
         root.after(110, self._on_tick)

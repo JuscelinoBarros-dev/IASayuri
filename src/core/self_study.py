@@ -14,6 +14,7 @@ from typing import Any
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 PROPOSALS_PATH = PROJECT_ROOT / "memory" / "self_study_proposals.json"
 BACKUP_DIR = PROJECT_ROOT / "memory" / "self_study_backups"
+RUNTIME_TUNING_PATH = PROJECT_ROOT / "memory" / "runtime_tuning.json"
 
 
 @dataclass
@@ -286,9 +287,50 @@ def apply_approved_proposal(option_key: str | None = None) -> str:
     rel_target = target_prop.get("target_file")
     backup_path = _backup_file(rel_target) if rel_target else None
 
-    # Execução segura e verificada da etapa aprovada
+    # Execução concreta e reversível conforme o tipo de proposta
+    action_kind = str(target_prop.get("action_kind") or "")
+    tuning_backup: Path | None = None
+    action_msg = ""
+
+    if action_kind in {"record_profile_ready", "record_low_ram_ready"}:
+        if RUNTIME_TUNING_PATH.exists():
+            tuning_backup = _backup_file("memory/runtime_tuning.json")
+        current_tuning: dict[str, Any] = {}
+        if RUNTIME_TUNING_PATH.exists():
+            try:
+                loaded = json.loads(RUNTIME_TUNING_PATH.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict):
+                    current_tuning = loaded
+            except Exception:
+                current_tuning = {}
+        current_tuning["force_light_on_low_ram"] = True
+        current_tuning["low_ram_threshold_mb"] = int(current_tuning.get("low_ram_threshold_mb", 1800))
+        current_tuning["updated_at"] = time.time()
+        RUNTIME_TUNING_PATH.parent.mkdir(parents=True, exist_ok=True)
+        tmp_tuning = RUNTIME_TUNING_PATH.with_suffix(".tmp")
+        tmp_tuning.write_text(json.dumps(current_tuning, ensure_ascii=False, indent=2), encoding="utf-8")
+        tmp_tuning.replace(RUNTIME_TUNING_PATH)
+        action_msg = f"Perfil gravado em {RUNTIME_TUNING_PATH.name}."
+
     new_snap = collect_system_snapshot()
     ok, verify_msg = _verify_file(rel_target) if rel_target else (True, "Diagnóstico consolidado.")
+    if ok and RUNTIME_TUNING_PATH.exists():
+        try:
+            parsed_tuning = json.loads(RUNTIME_TUNING_PATH.read_text(encoding="utf-8"))
+            if not isinstance(parsed_tuning, dict):
+                ok, verify_msg = False, "runtime_tuning.json inválido."
+        except Exception as exc:
+            ok, verify_msg = False, f"Falha ao ler runtime_tuning.json: {exc}"
+
+    if not ok:
+        if backup_path and rel_target:
+            shutil.copy2(backup_path, PROJECT_ROOT / rel_target)
+        if tuning_backup:
+            shutil.copy2(tuning_backup, RUNTIME_TUNING_PATH)
+        target_prop["status"] = "rolled_back"
+        target_prop["last_result"] = f"Revertido por segurança: {verify_msg}"
+        save_state(new_snap, [ProposalItem(**p) for p in proposals], pending_key=chosen_key)
+        return f"Tentei aplicar a opção {chosen_key}, mas a verificação apontou problema ({verify_msg}) e reverti o arquivo com segurança."
 
     if not ok and backup_path and rel_target:
         shutil.copy2(backup_path, PROJECT_ROOT / rel_target)
@@ -308,7 +350,8 @@ def apply_approved_proposal(option_key: str | None = None) -> str:
     save_state(new_snap, [ProposalItem(**p) for p in proposals], pending_key=next_pending)
 
     bkp_note = f" Backup salvo em {backup_path.name}." if backup_path else ""
+    extra_note = f" {action_msg}" if action_msg else ""
     return (
         f"Tá aprovado e aplicado: opção {chosen_key} ({target_prop.get('title')}). "
-        f"{verify_msg}.{bkp_note}"
+        f"{verify_msg}.{extra_note}{bkp_note}"
     )
