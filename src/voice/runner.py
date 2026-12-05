@@ -65,6 +65,7 @@ def _set_floating_avatar_enabled(enabled: bool) -> None:
     except Exception:
         pass
 
+class SayuriVoiceRunner:
     def __init__(
         self,
         engine: HybridSayuriEngine | None = None,
