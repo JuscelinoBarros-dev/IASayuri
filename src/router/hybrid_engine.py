@@ -136,6 +136,7 @@ class TurnResult(BaseModel):
     mode_used: ModeType
     model_used: str
     fallback_used: bool = False
+    visual_3d: str = "manter"
 
 
 @dataclass
@@ -467,11 +468,20 @@ def _strip_truncated_json_fragments(text: str) -> str:
     return out.strip()
 
 
+def _norm_visual_3d(raw_v3d: str | None) -> str:
+    val = (raw_v3d or "").strip().lower()
+    if val in ("adulto", "base", "mais_18", "intimo", "íntimo"):
+        return "adulto"
+    if val in ("gotic", "gótica", "gotica", "gothic", "formal", "tecnico", "técnico"):
+        return "gotic"
+    return "manter"
+
+
 def _parse_payload(
     raw: str,
     fallback_emo: EmocaoTipo = "neutra",
     max_chars: int = 900,
-) -> tuple[EmocaoTipo, str]:
+) -> tuple[EmocaoTipo, str, str]:
     s = re.sub(r"<think>.*?</think>", "", raw or "", flags=re.DOTALL | re.IGNORECASE).strip()
     m = re.search(r"\{[\s\S]*\}", s)
     if m:
@@ -479,7 +489,8 @@ def _parse_payload(
             d = json.loads(m.group(0))
             if isinstance(d, dict) and str(d.get("resposta", "")).strip():
                 ans = _clean_resp(str(d.get("resposta", "")))
-                return _norm_emo(str(d.get("emocao", "")), ans, fallback_emo), ans
+                v3d = _norm_visual_3d(str(d.get("visual_3d", "manter")))
+                return _norm_emo(str(d.get("emocao", "")), ans, fallback_emo), ans, v3d
         except Exception:
             pass
 
@@ -494,8 +505,10 @@ def _parse_payload(
     ans = _clean_resp(stripped)
     if not ans or re.fullmatch(r'[\s{}\[\]",:]+', ans):
         ans = "Quase perdi o fio aqui... pode repetir o que você disse?"
+    v3d_m = re.search(r'"?visual_3d"?\s*:\s*"([a-zA-Zçãõéêíóôú_]+)', s, flags=re.IGNORECASE)
+    v3d = _norm_visual_3d(v3d_m.group(1) if v3d_m else "manter")
     emo = _norm_emo(partial_emo, ans, fallback_emo)
-    return emo, ans
+    return emo, ans, v3d
 
 
 def _periodo_do_dia(dt: datetime) -> str:
@@ -559,7 +572,7 @@ class HybridSayuriEngine:
             SHARED_LEGACY_DIRECTIVE,
             mode_rule,
             f"Contexto silencioso (não verbalize data/hora nem carimbos de log): período={periodo} | última interação={bundle.elapsed_str} | estado anterior={bundle.last_emotion}. Em conversas eróticas e pornográficas ou cotidianas, responda como se espera de uma humana, use gírias sexuais diretas e vulgares quando cabíveis, seja natural e espontânea com presença, sem mencionar datas, horários ou registros do histórico, a menos que seja explicitamente perguntado.",
-            'Responda em JSON válido: {"emocao": "neutra|charmosa|manhosa|determinada", "resposta": "..."}',
+            'Responda em JSON válido: {"emocao": "neutra|charmosa|manhosa|determinada", "resposta": "...", "visual_3d": "manter|gotic|adulto"} (use "visual_3d": "manter" na maior parte dos turnos; só use "adulto" em clima íntimo/+18 com privacidade ou "gotic" em contexto técnico/formal/trabalho/aula/terceiros)',
         ]
         if light:
             parts.append("Responda de forma curta, natural e direta.")
@@ -667,9 +680,9 @@ class HybridSayuriEngine:
                 )
                 txt = (getattr(resp, "text", None) or "").strip()
                 if txt:
-                    emo, ans = _parse_payload(txt, fallback_emo=fallback_emo, max_chars=_compute_response_max_chars(prompt, light=light, mode="aberto"))
+                    emo, ans, v3d = _parse_payload(txt, fallback_emo=fallback_emo, max_chars=_compute_response_max_chars(prompt, light=light, mode="aberto"))
                     if ans:
-                        return m, emo, ans
+                        return m, emo, ans, v3d
             except Exception as e:
                 last = e
                 msg = str(e)
@@ -704,7 +717,7 @@ class HybridSayuriEngine:
         t_llm0 = time.perf_counter()
         if mode == "aberto":
             try:
-                gm, emo, ans = self._call_genai(
+                gm, emo, ans, v3d = self._call_genai(
                     prompt,
                     self._sys_prompt("aberto", bundle, web_snippet, light=light, cognition_guidance=_cog_guidance),
                     fallback_emo=bundle.last_emotion,
@@ -728,7 +741,7 @@ class HybridSayuriEngine:
                 )
             except Exception as gen_err:
                 try:
-                    emo, ans = self._call_ollama(
+                    emo, ans, v3d = self._call_ollama(
                         prompt,
                         self._sys_prompt("local", bundle, web_snippet, light=light, cognition_guidance=_cog_guidance),
                         fallback_emo=bundle.last_emotion,
@@ -749,12 +762,13 @@ class HybridSayuriEngine:
                         mode_used="local",
                         model_used=self.local_model,
                         fallback_used=True,
+                        visual_3d=v3d,
                     )
                 except Exception as loc_err:
                     raise RuntimeError(f"Falha no GenAI ({gen_err}) e no fallback Ollama ({loc_err})") from loc_err
 
         try:
-            emo, ans = self._call_ollama(
+            emo, ans, v3d = self._call_ollama(
                 prompt,
                 self._sys_prompt("local", bundle, web_snippet, light=light, cognition_guidance=_cog_guidance),
                 fallback_emo=bundle.last_emotion,
@@ -775,11 +789,12 @@ class HybridSayuriEngine:
                 mode_used="local",
                 model_used=self.local_model,
                 fallback_used=False,
+                visual_3d=v3d,
             )
         except Exception as err:
             if os.getenv("GEMINI_API_KEY", "").strip():
                 try:
-                    gm, emo, ans = self._call_genai(
+                    gm, emo, ans, v3d = self._call_genai(
                         prompt,
                         self._sys_prompt("aberto", bundle, web_snippet, light=light, cognition_guidance=_cog_guidance),
                         fallback_emo=bundle.last_emotion,
@@ -800,6 +815,7 @@ class HybridSayuriEngine:
                         mode_used="aberto",
                         model_used=gm,
                         fallback_used=True,
+                        visual_3d=v3d,
                     )
                 except Exception as gen_err:
                     raise RuntimeError(f"Falha no Ollama ({err}) e no GenAI ({gen_err})") from gen_err

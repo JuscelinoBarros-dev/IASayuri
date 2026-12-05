@@ -920,7 +920,8 @@ modeSelect.addEventListener("change", async () => {
           attachments,
           mode: modeSelect.value,
           want_audio: autoAudio.checked,
-          voice_decisive: voiceDecisive
+          voice_decisive: voiceDecisive,
+          source: "chat_ui"
         })
       });
         const data = await res.json();
@@ -1339,27 +1340,15 @@ modeSelect.addEventListener("change", async () => {
           return;
         }
 
-        const chatIntimateIntent =
-          /\b(intimidade|intimo|íntimo|erotic|erótico|fazer amor|transar|safadeza|pelada|sem roupa|tirar a roupa|despir|beijar|carinho|chamego|aconchego|vontade de voce|vontade de você)\b/i.test(combinedText);
-
-        const chatReturnToGotic =
-          /\b(vestir|colocar roupa|se arrumar|modo serio|modo sério|focar|trabalhar|estudar|formal|gotic|gótica|gotica)\b/i.test(combinedText);
-
-        if (chatReturnToGotic) {
+        const aiChoice = String(meta.aiVisual3D || "manter").toLowerCase().trim();
+        if (aiChoice === "gotic" || aiChoice === "gótica" || aiChoice === "gotica" || aiChoice === "gothic") {
           setPersistentVariant("gotic");
           return;
         }
-
-        const intimateContextActive =
-          explicitVariant === "adulto" ||
-          chatIntimateIntent ||
-          ["charmosa", "manhosa", "surprised_playful", "engaged"].includes(emo);
-
-        if (intimateContextActive) {
+        if ((aiChoice === "adulto" || aiChoice === "base" || aiChoice === "mais_18") && intimateAllowed) {
           setPersistentVariant("adulto");
           return;
         }
-
         setPersistentVariant(_currentVisualVariant);
       };
       sync3dMode();
@@ -1640,7 +1629,7 @@ def run_panel(project_root: Path, host: str = "127.0.0.1", port: int = 7860) -> 
                 full_prompt = "\n".join([p for p in (text, *attach_parts) if p]).strip()
                 t_req_start = time.perf_counter()
                 try:
-                    out = runtime.handle_utterance(full_prompt)
+                    out = runtime.handle_utterance(full_prompt, from_chat_ui=(body.get("source") == "chat_ui"))
                 except Exception as exc:
                     print(f"[SayuriV3 Panel] Erro em /api/chat: {exc}", flush=True)
                     spec = anim_mgr.sync_from_turn("determinada", mode=runtime.mode, speaking=False)
@@ -1685,10 +1674,12 @@ def run_panel(project_root: Path, host: str = "127.0.0.1", port: int = 7860) -> 
                     recent_history=recent_entries,
                     current_visual_state=v3d_state,
                     reply_text=out.text_to_speak or "",
+                    ai_visual_3d=getattr(out, "visual_3d", "manter"),
                 )
                 clean_reply_text = _clean_sayuri_display_text(out.text_to_speak or "")
                 self._send_json({
                     "text_to_speak": clean_reply_text,
+                    "visual_3d": style_payload.get("visual_3d", getattr(out, "visual_3d", "manter")),
                     "emocao": out.emocao,
                     "mode_used": out.mode_used,
                     "model_used": out.model_used,

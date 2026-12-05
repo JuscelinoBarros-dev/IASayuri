@@ -34,6 +34,7 @@ class VoiceTurnOutput:
     system_action: str | None = None
     requires_confirmation: bool = False
     fallback_used: bool = False
+    visual_3d: str = "manter"
 
 
 
@@ -43,6 +44,25 @@ def _notify_floating_avatar(emotion: str, activity: str = "speaking") -> None:
         publish_floating_state(emotion=emotion, activity=activity)
     except Exception:
         pass
+
+
+
+def _is_explicit_chat_command(text: str, from_chat_ui: bool) -> tuple[bool, str]:
+    """No chat da interface, evita disparo acidental por palavras soltas em conversa livre."""
+    raw = (text or "").strip()
+    if not from_chat_ui or not raw:
+        return True, raw
+    if raw.startswith(("/", "!")):
+        return True, raw[1:].strip()
+    words = raw.split()
+    # Permite comando direto apenas se for curto e começar com verbo imperativo explícito
+    if len(words) <= 6 and raw.lower().startswith((
+        "abra ", "abrir ", "feche ", "fechar ", "mude para ", "mudar para ",
+        "ative ", "ativar ", "desative ", "desativar ", "pesquise ", "pesquisar ",
+        "busque ", "buscar ",
+    )):
+        return True, raw
+    return False, raw
 
 
 def _handle_floating_window_command(text: str) -> tuple[bool, bool]:
@@ -226,7 +246,7 @@ class SayuriVoiceRunner:
             return self._emit_local_reply("Ação pendente concluída.", "determinada", "confirm_done")
         return None
 
-    def handle_utterance(self, utterance: str) -> VoiceTurnOutput:
+    def handle_utterance(self, utterance: str, *, from_chat_ui: bool = False) -> VoiceTurnOutput:
         t_start = time.perf_counter()
         clean = (utterance or "").strip()
         if not clean:
@@ -237,59 +257,65 @@ class SayuriVoiceRunner:
                 model_used=self._model_label(),
             )
 
-        matched_win, win_enabled = _handle_floating_window_command(clean)
-        if matched_win:
-            _set_floating_avatar_enabled(win_enabled)
-            self._record_action_fact("Janela flutuante ativada." if win_enabled else "Janela flutuante desativada.")
-            msg = (
-                "Certo, ativei a janela flutuante."
-                if win_enabled
-                else "Certo, desativei a janela flutuante."
-            )
-            return self._emit_local_reply(msg, "determinada", "floating_avatar_toggle")
-
         pending_out = self._resolve_pending_action(clean)
         if pending_out is not None:
             return pending_out
+        if self._pending_action:
+            # Evita que uma conversa comum fique presa aguardando confirmação antiga
+            self._pending_action = None
 
-        requested_mode = parse_mode_switch_command(clean)
-        if requested_mode and requested_mode != self.engine.mode:
-            self.engine.set_mode(requested_mode)
-            self._record_action_fact(f"Modo alterado para {requested_mode}.")
-            msg = (
-                "Certo, mudei para o modo local com a minha base aqui na máquina."
-                if requested_mode == "local"
-                else "Certo, mudei para o modo aberto."
-            )
-            if self._speak_fn:
-                self._speak_fn(msg, "determinada")
-            return VoiceTurnOutput(
-                text_to_speak=msg,
-                emocao="determinada",
-                mode_used=self.engine.mode,
-                model_used=self._model_label(),
-                mode_switched=True,
-            )
+        allow_cmd, cmd_text = _is_explicit_chat_command(clean, from_chat_ui=from_chat_ui)
 
-        alarm_reply = self.alarm_manager.handle_transcript(clean)
-        if alarm_reply:
-            return self._emit_local_reply(alarm_reply, "determinada", "voice_alarm")
+        if allow_cmd:
+            matched_win, win_enabled = _handle_floating_window_command(cmd_text)
+            if matched_win:
+                _set_floating_avatar_enabled(win_enabled)
+                self._record_action_fact("Janela flutuante ativada." if win_enabled else "Janela flutuante desativada.")
+                msg = (
+                    "Certo, ativei a janela flutuante."
+                    if win_enabled
+                    else "Certo, desativei a janela flutuante."
+                )
+                return self._emit_local_reply(msg, "determinada", "floating_avatar_toggle")
 
-        sys_res = handle_system_command(clean)
-        if sys_res.handled:
-            if sys_res.requires_confirmation and sys_res.pending_action:
-                self._pending_action = sys_res.pending_action
-            emo = "manhosa" if sys_res.requires_confirmation else "determinada"
-            status_txt = "aguardando confirmação" if sys_res.requires_confirmation else "concluída"
-            self._record_action_fact(f"Ação do sistema ({sys_res.kind or 'geral'}) {status_txt}: {sys_res.message}")
-            return self._emit_local_reply(
-                sys_res.message,
-                emo,
-                system_action=sys_res.kind,
-                requires_confirmation=sys_res.requires_confirmation,
-            )
+            requested_mode = parse_mode_switch_command(cmd_text)
+            if requested_mode and requested_mode != self.engine.mode:
+                self.engine.set_mode(requested_mode)
+                self._record_action_fact(f"Modo alterado para {requested_mode}.")
+                msg = (
+                    "Certo, mudei para o modo local com a minha base aqui na máquina."
+                    if requested_mode == "local"
+                    else "Certo, mudei para o modo aberto."
+                )
+                if self._speak_fn:
+                    self._speak_fn(msg, "determinada")
+                return VoiceTurnOutput(
+                    text_to_speak=msg,
+                    emocao="determinada",
+                    mode_used=self.engine.mode,
+                    model_used=self._model_label(),
+                    mode_switched=True,
+                )
 
-        web_query = extract_web_search_query(clean)
+            alarm_reply = self.alarm_manager.handle_transcript(cmd_text)
+            if alarm_reply:
+                return self._emit_local_reply(alarm_reply, "determinada", "voice_alarm")
+
+            sys_res = handle_system_command(cmd_text)
+            if sys_res.handled:
+                if sys_res.requires_confirmation and sys_res.pending_action:
+                    self._pending_action = sys_res.pending_action
+                emo = "manhosa" if sys_res.requires_confirmation else "determinada"
+                status_txt = "aguardando confirmação" if sys_res.requires_confirmation else "concluída"
+                self._record_action_fact(f"Ação do sistema ({sys_res.kind or 'geral'}) {status_txt}: {sys_res.message}")
+                return self._emit_local_reply(
+                    sys_res.message,
+                    emo,
+                    system_action=sys_res.kind,
+                    requires_confirmation=sys_res.requires_confirmation,
+                )
+
+        web_query = extract_web_search_query(cmd_text) if allow_cmd else None
         web_snippet = compact_web_summary(web_query, max_chars=200) if web_query else None
 
         effective_snippet = self._build_turn_context_hint(clean, web_snippet)
@@ -337,6 +363,7 @@ class SayuriVoiceRunner:
             mode_switched=False,
             web_used=bool(web_snippet),
             fallback_used=turn.fallback_used,
+            visual_3d=getattr(turn, "visual_3d", "manter"),
         )
 
 

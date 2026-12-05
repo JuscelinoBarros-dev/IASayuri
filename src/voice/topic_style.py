@@ -50,26 +50,20 @@ def build_agent_payload(
     recent_history: list[dict] | None = None,
     current_visual_state: dict | None = None,
     reply_text: str = "",
+    ai_visual_3d: str | None = None,
 ) -> dict:
     topic = classify_topic(prompt, recent_history=recent_history)
-    visual_style = resolve_visual_style(topic)
-
-    combined = f"{(prompt or '').lower()} {(reply_text or '').lower()}"
     state = current_visual_state or {}
     cur_variant = str(state.get("variant") or "gotic").strip().lower()
     cur_intimate_allowed = bool(state.get("intimate_allowed", False))
 
-    return_to_gotic_cues = (
-        "vestir", "colocar roupa", "se arrumar", "modo serio", "modo sério",
-        "focar", "trabalhar", "estudar", "formal", "gotic", "gótica", "gotica",
-        "aula", "escola", "reunião", "reuniao", "terceiros", "outras pessoas",
-    )
-    if any(k in combined for k in return_to_gotic_cues):
+    ai_choice = (ai_visual_3d or "manter").strip().lower()
+    if ai_choice in ("adulto", "base", "mais_18") and cur_intimate_allowed:
+        visual_style: VisualStyle = "base"
+    elif ai_choice in ("gotic", "gótica", "gotica", "gothic"):
         visual_style = "gothic"
-    elif topic == "mais_18":
-        visual_style = "base"
-    elif cur_variant == "adulto" and cur_intimate_allowed:
-        visual_style = "base"
+    else:
+        visual_style = "base" if (cur_variant == "adulto" and cur_intimate_allowed) else "gothic"
 
     avatar_model = resolve_avatar_model(visual_style)
 
@@ -77,6 +71,7 @@ def build_agent_payload(
         "topic": topic,
         "visual_style": visual_style,
         "avatar_model": avatar_model,
+        "visual_3d": ai_choice if ai_choice in ("manter", "gotic", "adulto") else "manter",
         "emocao": emocao,
         "anim_id": anim_id,
     }
