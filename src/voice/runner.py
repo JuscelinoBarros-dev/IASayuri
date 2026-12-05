@@ -65,7 +65,6 @@ def _set_floating_avatar_enabled(enabled: bool) -> None:
     except Exception:
         pass
 
-class SayuriVoiceRunner:
     def __init__(
         self,
         engine: HybridSayuriEngine | None = None,
@@ -162,6 +161,8 @@ def write_visual_3d_state(
         pass
     return payload
 
+
+class SayuriVoiceRunner:
     def _build_turn_context_hint(self, utterance: str, web_snippet: str | None) -> str | None:
         parts: list[str] = []
         if web_snippet:
