@@ -216,6 +216,7 @@ export class Sayuri3DStage {
     } catch (err) {
       console.warn("[Sayuri3D] Falha ao carregar malha base:", url, err);
       this.placeholderGroup.visible = true;
+      this._setGroupOpacity(this.baseBodyGroup, 1);
     }
   }
 
@@ -627,8 +628,12 @@ export class Sayuri3DStage {
 
     if (!smooth) {
       this.baseVariant = targetKey;
+      this.outfitId = targetKey === "adulto" ? "base_only" : "gotic_170";
       await this._tryLoadBaseMesh(url, { replaceExisting: true });
       this._setGroupOpacity(this.baseBodyGroup, 1);
+      if (typeof this.onVariantChange === "function") {
+        this.onVariantChange(this.baseVariant, this.outfitId);
+      }
       return this.baseVariant;
     }
 
@@ -651,8 +656,12 @@ export class Sayuri3DStage {
 
     if (token !== this._variantTransitionToken) return this.baseVariant;
     this.baseVariant = targetKey;
+    this.outfitId = targetKey === "adulto" ? "base_only" : "gotic_170";
     await this._tryLoadBaseMesh(url, { replaceExisting: true });
     this._setGroupOpacity(this.baseBodyGroup, 0);
+    if (typeof this.onVariantChange === "function") {
+      this.onVariantChange(this.baseVariant, this.outfitId);
+    }
 
     const fadeInStart = performance.now();
     await new Promise((resolve) => {

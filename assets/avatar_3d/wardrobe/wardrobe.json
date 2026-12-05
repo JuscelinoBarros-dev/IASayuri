@@ -1,7 +1,7 @@
 {
   "base_mesh_url": "/avatar3d/base/sayuri_base_170.glb",
   "gothic_mesh_url": "/avatar3d/base/sayuri_base_gotic_170.glb",
-  "default_outfit": "base_only",
+  "default_outfit": "gotic_170",
   "outfits": [
     {
       "id": "base_only",

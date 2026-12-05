@@ -928,8 +928,10 @@ modeSelect.addEventListener("change", async () => {
         const emo = data.emocao || "neutra";
         const styleLabel = data.visual_style || "gothic";
         if (typeof window.applyAvatarVisualFromChat === "function") {
-          window.applyAvatarVisualFromChat(data.visual_style || data.avatar_model || styleLabel, {
+          const chosenVisual = data.visual_style || data.avatar_model || styleLabel;
+          window.applyAvatarVisualFromChat(chosenVisual, {
             emotion: emo,
+            aiVisual3D: chosenVisual,
             promptText: text,
             replyText: data.text_to_speak || "",
             channel: voiceDecisive ? "voice" : "chat",
@@ -1015,6 +1017,13 @@ modeSelect.addEventListener("change", async () => {
       try {
         const mod = await import("/avatar3d/scene/sayuri_3d_stage.js");
         stage3d = new mod.Sayuri3DStage(mount3d, { wardrobeUrl: "/avatar3d/wardrobe/wardrobe.json" });
+        stage3d.onVariantChange = (variantKey, mappedOutfitId) => {
+          _currentVisualVariant = variantKey === "adulto" ? "adulto" : "gotic";
+          if (outfitSelect && mappedOutfitId && outfitSelect.value !== mappedOutfitId) {
+            const hasOption = Array.from(outfitSelect.options).some((opt) => opt.value === mappedOutfitId);
+            if (hasOption) outfitSelect.value = mappedOutfitId;
+          }
+        };
 
         const resp = await fetch("/avatar3d/wardrobe/wardrobe.json", { cache: "no-store" });
         if (resp.ok && outfitSelect) {
@@ -1225,7 +1234,7 @@ modeSelect.addEventListener("change", async () => {
         const technicalOrMissionSignal =
           modeUsed.includes("mission") ||
           modeUsed.includes("code") ||
-          /\b(codigo|código|bug|script|python|sql|api|servidor|missao|missão|prova|aula|pesquisa|artigo|relatorio|relatório|terminal)\b/i.test(combinedText);
+          /\b(modo missao|modo missão|rodar script|executar comando|debugar codigo|debugar código|revisar codigo|revisar código|corrigir bug)\b/i.test(combinedText);
 
         const intimateAllowed = !(thirdPartySignal || technicalOrMissionSignal);
         if (typeof stage3d.setContextAwareness === "function") {
@@ -1258,10 +1267,17 @@ modeSelect.addEventListener("change", async () => {
         }
 
         if (thirdPartySignal || technicalOrMissionSignal) {
+          _currentVisualVariant = "gotic";
+          _currentVisualPosture = "standing";
           stage3d.setBaseVariant("gotic", { smooth: true });
           if (typeof stage3d.setPosture === "function") {
             stage3d.setPosture("standing", { intimate: false });
           }
+          window.syncVisual3DStateToBackend({
+            posture: _currentVisualPosture,
+            intimateAllowed: false,
+            source: "applyAvatarVisualFromChat_guard",
+          });
           return;
         }
 
@@ -1304,12 +1320,12 @@ modeSelect.addEventListener("change", async () => {
           _currentVisualPosture = targetPosture;
         }
 
-        const setPersistentVariant = (nextVariant) => {
+        const setPersistentVariant = (nextVariant, { bypassCooldown = false } = {}) => {
           const now = Date.now();
           if (_currentVisualVariant === nextVariant) {
             return;
           }
-          if (now - _lastIntimateVariantTs < 15000) {
+          if (!bypassCooldown && now - _lastIntimateVariantTs < 15000) {
             return;
           }
           _lastIntimateVariantTs = now;
@@ -1324,20 +1340,33 @@ modeSelect.addEventListener("change", async () => {
 
         if (!intimateAllowed) {
           _currentVisualPosture = "standing";
-          setPersistentVariant("gotic");
+          setPersistentVariant("gotic", { bypassCooldown: true });
           return;
         }
 
-        const aiChoice = String(meta.aiVisual3D || "manter").toLowerCase().trim();
-        if (aiChoice === "gotic" || aiChoice === "gótica" || aiChoice === "gotica" || aiChoice === "gothic") {
+        const aiChoice = String(meta.aiVisual3D || "").toLowerCase().trim();
+        if (
+          aiChoice === "gotic" ||
+          aiChoice === "gótica" ||
+          aiChoice === "gotica" ||
+          aiChoice === "gothic" ||
+          aiChoice.includes("gotic") ||
+          aiChoice.includes("gothic")
+        ) {
           setPersistentVariant("gotic");
           return;
         }
-        if ((aiChoice === "adulto" || aiChoice === "base" || aiChoice === "mais_18") && intimateAllowed) {
+        if (
+          aiChoice === "adulto" ||
+          aiChoice === "base" ||
+          aiChoice === "mais_18" ||
+          aiChoice.includes("adulto") ||
+          aiChoice.includes("base")
+        ) {
           setPersistentVariant("adulto");
           return;
         }
-        setPersistentVariant(_currentVisualVariant);
+        setPersistentVariant(explicitVariant);
       };
       sync3dMode();
     })();
