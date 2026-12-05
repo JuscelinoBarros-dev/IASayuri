@@ -52,6 +52,7 @@ DEFAULT_LOCAL_NUM_PREDICT = int(os.getenv("SAYURI_LOCAL_NUM_PREDICT", "160"))
 DEFAULT_LOCAL_NUM_THREADS = int(os.getenv("SAYURI_OLLAMA_NUM_THREADS", "0"))
 DEFAULT_LOCAL_NUM_CTX = int(os.getenv("SAYURI_LOCAL_NUM_CTX", "1024"))
 DEFAULT_LOCAL_TEMP = float(os.getenv("SAYURI_LOCAL_TEMP", "0.72"))
+DEFAULT_GENAI_MAX_OUTPUT_TOKENS = int(os.getenv("SAYURI_GENAI_MAX_OUTPUT_TOKENS", "320"))
 DEFAULT_GENAI_MODELS = [
     m.strip()
     for m in os.getenv(
@@ -371,8 +372,7 @@ def _clean_resp(txt: str, max_chars: int = 900) -> str:
         s,
         flags=re.IGNORECASE,
     )
-    s = re.sub(r"[ \t]{2,}", " ", s).strip()
-    return _trim_to_sentence_boundary(s, max_chars=max_chars)
+    return re.sub(r"[ \t]{2,}", " ", s).strip()
 
 
 def _parse_payload(
@@ -386,11 +386,11 @@ def _parse_payload(
         try:
             d = json.loads(m.group(0))
             if isinstance(d, dict) and str(d.get("resposta", "")).strip():
-                ans = _clean_resp(str(d.get("resposta", "")), max_chars=max_chars)
+                ans = _clean_resp(str(d.get("resposta", "")))
                 return _norm_emo(str(d.get("emocao", "")), ans, fallback_emo), ans
         except Exception:
             pass
-    ans = _clean_resp(s, max_chars=max_chars)
+    ans = _clean_resp(s)
     return _norm_emo(None, ans, fallback_emo), ans
 
 
@@ -559,6 +559,7 @@ class HybridSayuriEngine:
                         system_instruction=sys_p,
                         response_mime_type="application/json",
                         temperature=0.75,
+                        max_output_tokens=(160 if light else DEFAULT_GENAI_MAX_OUTPUT_TOKENS),
                     ),
                 )
                 txt = (getattr(resp, "text", None) or "").strip()

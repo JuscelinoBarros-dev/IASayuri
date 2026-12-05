@@ -1177,6 +1177,34 @@ modeSelect.addEventListener("change", async () => {
       }, true);
 
       let _lastIntimateVariantTs = 0;
+      let _currentVisualVariant = "gotic";
+      let _currentVisualPosture = "standing";
+
+      window.syncVisual3DStateToBackend = async function(extra = {}) {
+        try {
+          const v = (stage3d && typeof stage3d.baseVariant === "string" && stage3d.baseVariant)
+            ? stage3d.baseVariant
+            : _currentVisualVariant;
+          const normVariant = (String(v).toLowerCase().includes("adulto") || String(v).toLowerCase().includes("base"))
+            ? "adulto"
+            : "gotic";
+          _currentVisualVariant = normVariant;
+          if (extra.posture) {
+            _currentVisualPosture = String(extra.posture);
+          }
+          await fetch("/api/visual_3d_state", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              variant: _currentVisualVariant,
+              posture: _currentVisualPosture,
+              intimate_allowed: Boolean(extra.intimateAllowed),
+              source: extra.source || "panel_3d",
+            }),
+          });
+        } catch (_err) {}
+      };
+
       window.applyAvatarVisualFromChat = function(styleOrModel, meta = {}) {
         if (!stage3d || typeof stage3d.setBaseVariant !== "function") return;
         const raw = String(styleOrModel || "").toLowerCase();
@@ -1271,32 +1299,51 @@ modeSelect.addEventListener("change", async () => {
           });
         }
 
-        let _currentVisualVariant = "gotic";
+        if (targetPosture) {
+          _currentVisualPosture = targetPosture;
+        }
+
         const setPersistentVariant = (nextVariant) => {
           const now = Date.now();
           if (_currentVisualVariant === nextVariant) {
             stage3d.setBaseVariant(nextVariant, { smooth: true });
+            window.syncVisual3DStateToBackend({
+              posture: _currentVisualPosture,
+              intimateAllowed,
+              source: "applyAvatarVisualFromChat_keep",
+            });
             return;
           }
           if (now - _lastIntimateVariantTs < 15000) {
             stage3d.setBaseVariant(_currentVisualVariant, { smooth: true });
+            window.syncVisual3DStateToBackend({
+              posture: _currentVisualPosture,
+              intimateAllowed,
+              source: "applyAvatarVisualFromChat_cooldown",
+            });
             return;
           }
           _lastIntimateVariantTs = now;
           _currentVisualVariant = nextVariant;
           stage3d.setBaseVariant(nextVariant, { smooth: true });
+          window.syncVisual3DStateToBackend({
+            posture: _currentVisualPosture,
+            intimateAllowed,
+            source: "applyAvatarVisualFromChat_switch",
+          });
         };
 
         if (!intimateAllowed) {
+          _currentVisualPosture = "standing";
           setPersistentVariant("gotic");
           return;
         }
 
         const chatIntimateIntent =
-          /(intimidade|intimo|íntimo|erotic|erótico|fazer amor|transar|safadeza|pelada|sem roupa|tirar a roupa|despir|beijar|carinho|chamego|aconchego|vontade de voce|vontade de você)/i.test(combinedText);
+          /\b(intimidade|intimo|íntimo|erotic|erótico|fazer amor|transar|safadeza|pelada|sem roupa|tirar a roupa|despir|beijar|carinho|chamego|aconchego|vontade de voce|vontade de você)\b/i.test(combinedText);
 
         const chatReturnToGotic =
-          /(vestir|colocar roupa|se arrumar|modo serio|modo sério|focar|trabalhar|estudar|formal)/i.test(combinedText);
+          /\b(vestir|colocar roupa|se arrumar|modo serio|modo sério|focar|trabalhar|estudar|formal|gotic|gótica|gotica)\b/i.test(combinedText);
 
         if (chatReturnToGotic) {
           setPersistentVariant("gotic");
@@ -1314,16 +1361,6 @@ modeSelect.addEventListener("change", async () => {
         }
 
         setPersistentVariant(_currentVisualVariant);
-          return;
-        }
-
-        if (intimateOrPlayfulTone && cooldownOk && Math.random() < 0.45) {
-          _lastIntimateVariantTs = now;
-          stage3d.setBaseVariant("adulto", { smooth: true });
-          return;
-        }
-
-        stage3d.setBaseVariant("gotic", { smooth: true });
       };
       sync3dMode();
     })();
@@ -1513,6 +1550,21 @@ def run_panel(project_root: Path, host: str = "127.0.0.1", port: int = 7860) -> 
             length = int(self.headers.get("Content-Length", "0"))
             body = json.loads(self.rfile.read(length).decode("utf-8") or "{}")
 
+            if self.path == "/api/visual_3d_state":
+                from src.voice.runner import read_visual_3d_state, write_visual_3d_state
+                cur = read_visual_3d_state(project_root)
+                variant = body.get("variant", cur.get("variant", "gotic"))
+                posture = body.get("posture", cur.get("posture", "standing"))
+                intimate_allowed = bool(body.get("intimate_allowed", cur.get("intimate_allowed", False)))
+                saved = write_visual_3d_state(
+                    variant=variant,
+                    posture=posture,
+                    intimate_allowed=intimate_allowed,
+                    project_root=project_root,
+                )
+                self._send_json({"ok": True, "state": saved})
+                return
+
             if self.path == "/api/mode":
                 mode = body.get("mode", "local")
                 if mode in ("local", "aberto"):
@@ -1621,7 +1673,9 @@ def run_panel(project_root: Path, host: str = "127.0.0.1", port: int = 7860) -> 
                     flush=True,
                 )
 
+                from src.voice.runner import read_visual_3d_state
                 from src.voice.topic_style import build_agent_payload
+                v3d_state = read_visual_3d_state(project_root)
                 hist_attr = getattr(runtime, "history", None)
                 recent_entries = list(hist_attr)[-6:] if isinstance(hist_attr, (list, tuple)) else None
                 style_payload = build_agent_payload(
@@ -1629,6 +1683,8 @@ def run_panel(project_root: Path, host: str = "127.0.0.1", port: int = 7860) -> 
                     emocao=out.emocao,
                     anim_id=spec.anim_id,
                     recent_history=recent_entries,
+                    current_visual_state=v3d_state,
+                    reply_text=out.text_to_speak or "",
                 )
                 clean_reply_text = _clean_sayuri_display_text(out.text_to_speak or "")
                 self._send_json({
