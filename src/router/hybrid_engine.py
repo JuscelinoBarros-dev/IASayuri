@@ -7,7 +7,7 @@ import time
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Literal
 
@@ -50,7 +50,7 @@ DEFAULT_OLLAMA_TIMEOUT = float(os.getenv("SAYURI_OLLAMA_TIMEOUT", "35"))
 DEFAULT_GENAI_TIMEOUT_MS = int(os.getenv("SAYURI_GENAI_TIMEOUT_MS", "18000"))
 DEFAULT_LOCAL_NUM_PREDICT = int(os.getenv("SAYURI_LOCAL_NUM_PREDICT", "160"))
 DEFAULT_LOCAL_NUM_THREADS = int(os.getenv("SAYURI_OLLAMA_NUM_THREADS", "0"))
-DEFAULT_LOCAL_NUM_CTX = int(os.getenv("SAYURI_LOCAL_NUM_CTX", "1024"))
+DEFAULT_LOCAL_NUM_CTX = int(os.getenv("SAYURI_LOCAL_NUM_CTX", "16384"))
 DEFAULT_LOCAL_TEMP = float(os.getenv("SAYURI_LOCAL_TEMP", "0.72"))
 DEFAULT_GENAI_MAX_OUTPUT_TOKENS = int(os.getenv("SAYURI_GENAI_MAX_OUTPUT_TOKENS", "320"))
 DEFAULT_GENAI_MODELS = [
@@ -222,6 +222,62 @@ def _extract_temporal_and_emotion(text: str, now: datetime) -> tuple[str, Emocao
     return elapsed, last_emo
 
 
+def _extract_sliding_7day_history(hist_pool: str, now: datetime, light: bool = False) -> str:
+    """Extrai janela temporal deslizante dos ultimos 7 dias da Secao 3 sem alterar o historico."""
+    cutoff = now - timedelta(days=7)
+    ts_pattern = re.compile(r"(?m)^\[(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})\]")
+    matches = list(ts_pattern.finditer(hist_pool))
+    if not matches:
+        return hist_pool
+
+    entries: list[tuple[datetime, str]] = []
+    for idx, mt in enumerate(matches):
+        try:
+            dt = datetime.strptime(mt.group(1), "%Y-%m-%d %H:%M:%S")
+        except ValueError:
+            continue
+        start = mt.start()
+        end = matches[idx + 1].start() if idx + 1 < len(matches) else len(hist_pool)
+        block = hist_pool[start:end].strip()
+        block = re.sub(r"\n-{10,}\s*$", "", block).strip()
+        if dt >= cutoff and block:
+            entries.append((dt, block))
+
+    if not entries:
+        return ""
+
+    # Mantem a janela integral dos 7 dias quando cabe no contexto do modelo;
+    # se a semana estiver muito densa, preserva os turnos mais recentes integrais
+    # e compacta os dias anteriores da mesma janela de 7 dias para caber no num_ctx.
+    char_budget = 24000 if light else 46000
+    full_blocks = [blk for _, blk in entries]
+    joined_full = "\n---\n".join(full_blocks)
+    if len(joined_full) <= char_budget:
+        return joined_full
+
+    recent_keep = max(12, len(entries) // 4)
+    older_entries = entries[:-recent_keep]
+    recent_entries = entries[-recent_keep:]
+
+    recent_text = "\n---\n".join(blk for _, blk in recent_entries)
+    remaining_budget = max(4000, char_budget - len(recent_text) - 200)
+
+    compact_lines: list[str] = []
+    used = 0
+    for dt, blk in older_entries:
+        flat = " | ".join(line.strip() for line in blk.splitlines() if line.strip())
+        if len(flat) > 260:
+            flat = flat[:257] + "..."
+        if used + len(flat) + 1 > remaining_budget:
+            continue
+        compact_lines.append(flat)
+        used += len(flat) + 1
+
+    if compact_lines:
+        return "[Resumo cronologico dos dias anteriores da janela de 7 dias]\n" + "\n".join(compact_lines) + "\n\n[Turnos recentes integrais]\n" + recent_text
+    return recent_text
+
+
 def load_context_bundle(memory_path: Path | None = None, light: bool = False) -> ContextBundle:
     candidates = [
         *([memory_path] if memory_path else []),
@@ -245,14 +301,13 @@ def load_context_bundle(memory_path: Path | None = None, light: bool = False) ->
     s2_match = re.search(r"===\s*SECAO\s*2.*?\n(.*?)(?====\s*SECAO\s*3|$)", raw, flags=re.S | re.I)
     s3_match = re.search(r"===\s*SECAO\s*3.*?\n(.*)$", raw, flags=re.S | re.I)
 
-    id_limit = 700 if light else 1600
-    ctx_limit = 400 if light else 1000
-    hist_limit = 500 if light else 1400
+    id_limit = 1200 if light else 1800
+    ctx_limit = 800 if light else 1400
 
     identity = (s1_match.group(1).strip() if s1_match else raw[:id_limit]).strip()[:id_limit]
     user_context = (s2_match.group(1).strip() if s2_match else "").strip()[:ctx_limit]
     hist_pool = (s3_match.group(1).strip() if s3_match else raw).strip()
-    recent_history = hist_pool[-hist_limit:] if hist_pool else ""
+    recent_history = _extract_sliding_7day_history(hist_pool, now, light=light) if hist_pool else ""
     elapsed_str, last_emo = _extract_temporal_and_emotion(hist_pool or raw, now)
 
     return ContextBundle(
@@ -513,9 +568,8 @@ class HybridSayuriEngine:
         if not light and bundle.user_context:
             parts.append(f"[Contexto]\n{bundle.user_context}")
         if bundle.recent_history:
-            hist_slice = bundle.recent_history[-450:] if light else bundle.recent_history[-1200:]
-            hist_clean = re.sub(r"\[\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\]\s*", "", hist_slice)
-            parts.append(f"[Histórico recente]\n{hist_clean}")
+            hist_clean = re.sub(r"\[(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}):\d{2}\]\s*", r"[\1 \2] ", bundle.recent_history)
+            parts.append(f"[Histórico da semana (janela deslizante de 7 dias)]\n{hist_clean}")
         if web_snippet and mode != "local" and not light:
             parts.append(f"[Web]\n{web_snippet[:1000]}")
         if cognition_guidance and cognition_guidance.strip():
@@ -540,7 +594,7 @@ class HybridSayuriEngine:
                 num_predict = max(base_predict, 360) if (avail_mb is None or avail_mb >= 2500) else max(base_predict, 260)
             else:
                 num_predict = base_predict
-        num_ctx = 768 if light else DEFAULT_LOCAL_NUM_CTX
+        num_ctx = 8192 if light else DEFAULT_LOCAL_NUM_CTX
         payload = {
             "model": self.local_model,
             "stream": True,
