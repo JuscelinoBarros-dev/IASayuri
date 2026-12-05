@@ -1307,21 +1307,9 @@ modeSelect.addEventListener("change", async () => {
         const setPersistentVariant = (nextVariant) => {
           const now = Date.now();
           if (_currentVisualVariant === nextVariant) {
-            stage3d.setBaseVariant(nextVariant, { smooth: true });
-            window.syncVisual3DStateToBackend({
-              posture: _currentVisualPosture,
-              intimateAllowed,
-              source: "applyAvatarVisualFromChat_keep",
-            });
             return;
           }
           if (now - _lastIntimateVariantTs < 15000) {
-            stage3d.setBaseVariant(_currentVisualVariant, { smooth: true });
-            window.syncVisual3DStateToBackend({
-              posture: _currentVisualPosture,
-              intimateAllowed,
-              source: "applyAvatarVisualFromChat_cooldown",
-            });
             return;
           }
           _lastIntimateVariantTs = now;
