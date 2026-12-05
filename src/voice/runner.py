@@ -148,11 +148,14 @@ class SayuriVoiceRunner:
         if env_fact:
             parts.append(f"[Ambiente observado agora: {env_fact}]")
         v3d = read_visual_3d_state(getattr(self, "project_root", None))
+        age_sec = max(0.0, time.time() - float(v3d.get("updated_at") or 0.0)) if v3d.get("updated_at") else None
+        age_txt = f" | ha={age_sec:.0f}s" if age_sec is not None and age_sec < 86400 else ""
         parts.append(
             f"[Estado 3D atual: variante={v3d['variant']} | postura={v3d['posture']} | "
-            f"intimidade_permitida={v3d['intimate_allowed']}. "
-            f"Avalie com autonomia se deve manter o estado atual, assumir 'adulto' em clima íntimo/+18 "
-            f"com privacidade ou manter/retornar a 'gotic' em contexto técnico, formal, de trabalho/aula ou com terceiros.]"
+            f"intimidade_permitida={v3d['intimate_allowed']}{age_txt}. "
+            f"Regra: 'gotic' e o padrao estavel; so sugira 'adulto' em clima intimo/+18 com intimidade_permitida=True. "
+            f"Se intimidade_permitida=False ou houver janela de estabilidade ativa, o visual nao troca e voce nao deve "
+            f"afirmar que mudou de roupa/modelo sozinha.]"
         )
         return "\n".join(parts) if parts else None
 
