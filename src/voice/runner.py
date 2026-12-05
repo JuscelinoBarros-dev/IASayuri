@@ -65,6 +65,7 @@ def _set_floating_avatar_enabled(enabled: bool) -> None:
     except Exception:
         pass
 
+class SayuriVoiceRunner:
     def __init__(
         self,
         engine: HybridSayuriEngine | None = None,
@@ -105,64 +106,6 @@ def _set_floating_avatar_enabled(enabled: bool) -> None:
         except Exception:
             pass
 
-
-def _visual_3d_state_file(project_root: Path | None = None) -> Path:
-    base = Path(project_root) if project_root else Path(__file__).resolve().parents[2]
-    return base / "memory" / "visual_3d_state.json"
-
-
-def read_visual_3d_state(project_root: Path | None = None) -> dict:
-    path = _visual_3d_state_file(project_root)
-    default_state = {
-        "variant": "gotic",
-        "posture": "standing",
-        "intimate_allowed": False,
-        "updated_at": 0.0,
-    }
-    try:
-        if not path.exists():
-            return default_state
-        data = json.loads(path.read_text(encoding="utf-8"))
-        if not isinstance(data, dict):
-            return default_state
-        raw_var = str(data.get("variant") or "gotic").strip().lower()
-        variant = "adulto" if raw_var in ("adulto", "base", "intimo", "mais_18") else "gotic"
-        posture = str(data.get("posture") or "standing").strip() or "standing"
-        intimate_allowed = bool(data.get("intimate_allowed", False))
-        return {
-            "variant": variant,
-            "posture": posture,
-            "intimate_allowed": intimate_allowed,
-            "updated_at": float(data.get("updated_at") or 0.0),
-        }
-    except Exception:
-        return default_state
-
-
-def write_visual_3d_state(
-    variant: str,
-    posture: str = "standing",
-    intimate_allowed: bool = False,
-    project_root: Path | None = None,
-) -> dict:
-    path = _visual_3d_state_file(project_root)
-    raw_var = str(variant or "gotic").strip().lower()
-    norm_var = "adulto" if raw_var in ("adulto", "base", "intimo", "mais_18") else "gotic"
-    payload = {
-        "variant": norm_var,
-        "posture": str(posture or "standing").strip() or "standing",
-        "intimate_allowed": bool(intimate_allowed),
-        "updated_at": time.time(),
-    }
-    try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-    except Exception:
-        pass
-    return payload
-
-
-class SayuriVoiceRunner:
     def _build_turn_context_hint(self, utterance: str, web_snippet: str | None) -> str | None:
         parts: list[str] = []
         if web_snippet:
@@ -395,6 +338,62 @@ class SayuriVoiceRunner:
             web_used=bool(web_snippet),
             fallback_used=turn.fallback_used,
         )
+
+
+def _visual_3d_state_file(project_root: Path | None = None) -> Path:
+    base = Path(project_root) if project_root else Path(__file__).resolve().parents[2]
+    return base / "memory" / "visual_3d_state.json"
+
+
+def read_visual_3d_state(project_root: Path | None = None) -> dict:
+    path = _visual_3d_state_file(project_root)
+    default_state = {
+        "variant": "gotic",
+        "posture": "standing",
+        "intimate_allowed": False,
+        "updated_at": 0.0,
+    }
+    try:
+        if not path.exists():
+            return default_state
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            return default_state
+        raw_var = str(data.get("variant") or "gotic").strip().lower()
+        variant = "adulto" if raw_var in ("adulto", "base", "intimo", "mais_18") else "gotic"
+        posture = str(data.get("posture") or "standing").strip() or "standing"
+        intimate_allowed = bool(data.get("intimate_allowed", False))
+        return {
+            "variant": variant,
+            "posture": posture,
+            "intimate_allowed": intimate_allowed,
+            "updated_at": float(data.get("updated_at") or 0.0),
+        }
+    except Exception:
+        return default_state
+
+
+def write_visual_3d_state(
+    variant: str,
+    posture: str = "standing",
+    intimate_allowed: bool = False,
+    project_root: Path | None = None,
+) -> dict:
+    path = _visual_3d_state_file(project_root)
+    raw_var = str(variant or "gotic").strip().lower()
+    norm_var = "adulto" if raw_var in ("adulto", "base", "intimo", "mais_18") else "gotic"
+    payload = {
+        "variant": norm_var,
+        "posture": str(posture or "standing").strip() or "standing",
+        "intimate_allowed": bool(intimate_allowed),
+        "updated_at": time.time(),
+    }
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    except Exception:
+        pass
+    return payload
 
 
 class SayuriRuntime(SayuriVoiceRunner):
