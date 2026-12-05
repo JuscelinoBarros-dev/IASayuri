@@ -1,0 +1,34 @@
+[0;1;34m# ]8;;file://SayuriV3/home/juscelino-barros/.config/systemd/user/sayuri-panel.service\/home/juscelino-barros/.config/systemd/user/sayuri-panel.service]8;;\[0m
+[0;1;36m[Unit][0m
+[0;1;32mDescription=[0mSayuri V3 Panel Server (127.0.0.1:7860)
+[0;1;32mAfter=[0mnetwork.target
+
+[0;1;36m[Service][0m
+[0;1;32mType=[0msimple
+[0;1;32mWorkingDirectory=[0m%h/IASayuri
+[0;1;32mEnvironment=[0mPYTHONUNBUFFERED=1
+[0;1;32mExecStart=[0m%h/IASayuri/.venv/bin/python %h/IASayuri/scripts/run_sayuri_panel.py
+[0;1;32mRestart=[0mon-failure
+[0;1;32mRestartSec=[0m3
+
+[0;1;36m[Install][0m
+[0;1;32mWantedBy=[0mdefault.target
+
+[0;1;34m# ]8;;file://SayuriV3/home/juscelino-barros/.config/systemd/user/sayuri-voice.service\/home/juscelino-barros/.config/systemd/user/sayuri-voice.service]8;;\[0m
+[0;1;36m[Unit][0m
+[0;1;32mDescription=[0mSayuri V3 Voice Loop (Background)
+[0;1;32mAfter=[0msound.target network.target sayuri-panel.service
+
+[0;1;36m[Service][0m
+[0;1;32mType=[0msimple
+[0;1;32mWorkingDirectory=[0m%h/IASayuri
+[0;1;32mEnvironment=[0mPYTHONUNBUFFERED=1
+[0;1;32mEnvironment=[0mSAYURI_NO_STDIN=1
+[0;1;32mEnvironment=[0mXDG_RUNTIME_DIR=/run/user/1000
+[0;1;32mEnvironment=[0mDISPLAY=:0
+[0;1;32mExecStart=[0m%h/IASayuri/.venv/bin/python %h/IASayuri/scripts/run_sayuri_voice.py
+[0;1;32mRestart=[0mon-failure
+[0;1;32mRestartSec=[0m3
+
+[0;1;36m[Install][0m
+[0;1;32mWantedBy=[0mdefault.target

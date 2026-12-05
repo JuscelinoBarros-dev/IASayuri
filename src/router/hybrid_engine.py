@@ -376,6 +376,42 @@ def _clean_resp(txt: str, max_chars: int = 900) -> str:
     return re.sub(r"[ \t]{2,}", " ", s).strip()
 
 
+def _strip_truncated_json_fragments(text: str) -> str:
+    s = re.sub(
+        r"^\s*```(?:json)?\s*|\s*```\s*$",
+        "",
+        text or "",
+        flags=re.IGNORECASE | re.MULTILINE,
+    ).strip()
+
+    m_resp = re.search(r'"resposta"\s*:\s*"([\s\S]*?)(?:"\s*[,}]|$)', s)
+    if m_resp and not re.search(r'"resposta"\s*:\s*"[^"]*"\s*[,}]', s):
+        candidate = m_resp.group(1).replace('\\"', '"').replace("\\n", " ").strip()
+        if len(candidate) >= 6:
+            return candidate
+
+    cleaned_lines: list[str] = []
+    for line in s.splitlines():
+        st = line.strip()
+        if not st:
+            continue
+        if st in {"{", "}", "[", "]", ","}:
+            continue
+        if re.match(
+            r'^"?(?:emocao|emoção|monologo_interno|monólogo_interno|resposta)"?\s*:',
+            st,
+            flags=re.IGNORECASE,
+        ):
+            continue
+        cleaned_lines.append(line)
+
+    out = "\n".join(cleaned_lines)
+    out = re.sub(r"^\s*\{\s*", "", out)
+    out = re.sub(r"\s*\}\s*$", "", out)
+    out = re.sub(r'"?emocao"?\s*:\s*"[^"]*"?\s*,?', "", out, flags=re.IGNORECASE)
+    return out.strip()
+
+
 def _parse_payload(
     raw: str,
     fallback_emo: EmocaoTipo = "neutra",
@@ -391,8 +427,20 @@ def _parse_payload(
                 return _norm_emo(str(d.get("emocao", "")), ans, fallback_emo), ans
         except Exception:
             pass
-    ans = _clean_resp(s)
-    return _norm_emo(None, ans, fallback_emo), ans
+
+    partial_emo_match = re.search(
+        r'"?emocao"?\s*:\s*"([a-zA-Zçãõéêíóôú]+)',
+        s,
+        flags=re.IGNORECASE,
+    )
+    partial_emo = partial_emo_match.group(1) if partial_emo_match else None
+
+    stripped = _strip_truncated_json_fragments(s)
+    ans = _clean_resp(stripped)
+    if not ans or re.fullmatch(r'[\s{}\[\]",:]+', ans):
+        ans = "Quase perdi o fio aqui... pode repetir o que você disse?"
+    emo = _norm_emo(partial_emo, ans, fallback_emo)
+    return emo, ans
 
 
 def _periodo_do_dia(dt: datetime) -> str:

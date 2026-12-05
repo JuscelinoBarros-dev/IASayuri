@@ -17,7 +17,68 @@ from src.voice.wake_word import extract_voice_command, is_voice_command_decisive
 def _normalize_cmd(text: str) -> str:
     s = unicodedata.normalize("NFKD", text or "")
     s = "".join(ch for ch in s if not unicodedata.combining(ch))
-    return re.sub(r"\s+", " ", s.lower().strip())
+    s = re.sub(r"[^\w\s.:/-]+", " ", s.lower())
+    return re.sub(r"\s+", " ", s).strip()
+
+
+def _detect_xauthority(uid: int, runtime_dir: str) -> str:
+    candidates: list[Path] = []
+    rt_path = Path(runtime_dir)
+    if rt_path.is_dir():
+        candidates.extend(sorted(rt_path.glob(".mutter-Xwaylandauth*"), key=lambda p: p.stat().st_mtime, reverse=True))
+        candidates.extend(sorted(rt_path.glob("*auth*"), key=lambda p: p.stat().st_mtime, reverse=True))
+    home_xauth = Path.home() / ".Xauthority"
+    if home_xauth.is_file():
+        candidates.append(home_xauth)
+    for cand in candidates:
+        try:
+            if cand.is_file() and cand.stat().st_size > 0:
+                return str(cand)
+        except OSError:
+            continue
+
+    proc_root = Path("/proc")
+    if proc_root.is_dir():
+        for env_file in proc_root.glob("[0-9]*/environ"):
+            try:
+                if env_file.stat().st_uid != uid:
+                    continue
+                raw = env_file.read_bytes()
+                for item in raw.split(b"\x00"):
+                    if item.startswith(b"XAUTHORITY="):
+                        val = item.split(b"=", 1)[1].decode("utf-8", errors="ignore").strip()
+                        if val and Path(val).is_file():
+                            return val
+            except OSError:
+                continue
+    return ""
+
+
+def _build_graphical_env() -> dict[str, str]:
+    env = os.environ.copy()
+    uid = os.getuid()
+    runtime_dir = env.get("XDG_RUNTIME_DIR") or f"/run/user/{uid}"
+    env["XDG_RUNTIME_DIR"] = runtime_dir
+    env.setdefault("DISPLAY", ":0")
+
+    xauth = env.get("XAUTHORITY", "").strip()
+    if not xauth or not Path(xauth).is_file():
+        detected = _detect_xauthority(uid, runtime_dir)
+        if detected:
+            env["XAUTHORITY"] = detected
+
+    if not env.get("WAYLAND_DISPLAY"):
+        for w_cand in ("wayland-0", "wayland-1"):
+            if (Path(runtime_dir) / w_cand).exists():
+                env["WAYLAND_DISPLAY"] = w_cand
+                break
+
+    if not env.get("DBUS_SESSION_BUS_ADDRESS"):
+        bus_sock = Path(runtime_dir) / "bus"
+        if bus_sock.exists():
+            env["DBUS_SESSION_BUS_ADDRESS"] = f"unix:path={bus_sock}"
+
+    return env
 
 
 
@@ -52,58 +113,69 @@ def _focus_sayuri_window(env: dict[str, str], log_file) -> bool:
 
 def open_sayuri_chat(url: str = "http://127.0.0.1:7860") -> bool:
     """Abre o painel/chat da Sayuri em janela dedicada na sessão gráfica."""
-    base_env = os.environ.copy()
-    base_env.setdefault("DISPLAY", ":0")
-    uid = os.getuid()
-    base_env.setdefault("XDG_RUNTIME_DIR", f"/run/user/{uid}")
+    base_env = _build_graphical_env()
 
-    log_file = open("/tmp/sayuri_open_chat.log", "a", encoding="utf-8")
+    with open("/tmp/sayuri_open_chat.log", "a", encoding="utf-8") as log_file:
+        log_file.write(
+            f"[open_sayuri_chat] env DISPLAY={base_env.get('DISPLAY')} "
+            f"XAUTHORITY={base_env.get('XAUTHORITY')} WAYLAND={base_env.get('WAYLAND_DISPLAY')}\n"
+        )
+        log_file.flush()
 
-    app_browsers = ("google-chrome", "chromium", "chromium-browser")
-    for use_dri in ("1", None):
-        env = base_env.copy()
-        if use_dri is not None:
-            env["DRI_PRIME"] = use_dri
-        for browser in app_browsers:
-            exe = shutil.which(browser)
+        app_browsers = ("google-chrome", "chromium", "chromium-browser")
+        for use_dri in ("1", None):
+            env = base_env.copy()
+            if use_dri is not None:
+                env["DRI_PRIME"] = use_dri
+            for browser in app_browsers:
+                exe = shutil.which(browser)
+                if not exe:
+                    continue
+                cmd = [exe, f"--app={url}"]
+                try:
+                    proc = subprocess.Popen(
+                        cmd,
+                        env=env,
+                        stdout=log_file,
+                        stderr=log_file,
+                        start_new_session=True,
+                    )
+                    time.sleep(0.5)
+                    rc = proc.poll()
+                    if rc is None or rc == 0:
+                        _focus_sayuri_window(env, log_file)
+                        return True
+                    log_file.write(f"[open_sayuri_chat] {exe} (DRI_PRIME={use_dri}) encerrou com rc={rc}\n")
+                    log_file.flush()
+                except Exception as exc:
+                    log_file.write(f"[open_sayuri_chat] erro {exe} (DRI_PRIME={use_dri}): {exc}\n")
+                    log_file.flush()
+                    continue
+
+        for opener in ("xdg-open", "gio", "firefox"):
+            exe = shutil.which(opener)
             if not exe:
                 continue
-            cmd = [exe, f"--app={url}"]
+            cmd = [exe, "open", url] if opener == "gio" else [exe, url]
             try:
                 proc = subprocess.Popen(
                     cmd,
-                    env=env,
+                    env=base_env,
                     stdout=log_file,
                     stderr=log_file,
                     start_new_session=True,
                 )
                 time.sleep(0.4)
-                if proc.poll() is None or proc.returncode == 0:
-                    _focus_sayuri_window(env, log_file)
+                rc = proc.poll()
+                if rc is None or rc == 0:
+                    _focus_sayuri_window(base_env, log_file)
                     return True
+                log_file.write(f"[open_sayuri_chat] opener {opener} encerrou com rc={rc}\n")
+                log_file.flush()
             except Exception as exc:
-                log_file.write(f"[open_sayuri_chat] erro {exe} (DRI_PRIME={use_dri}): {exc}\n")
+                log_file.write(f"[open_sayuri_chat] erro opener {opener}: {exc}\n")
                 log_file.flush()
                 continue
-
-    for opener in ("xdg-open", "gio", "firefox"):
-        exe = shutil.which(opener)
-        if not exe:
-            continue
-        cmd = [exe, "open", url] if opener == "gio" else [exe, url]
-        try:
-            subprocess.Popen(
-                cmd,
-                env=base_env,
-                stdout=log_file,
-                stderr=log_file,
-                start_new_session=True,
-            )
-            return True
-        except Exception as exc:
-            log_file.write(f"[open_sayuri_chat] erro opener {opener}: {exc}\n")
-            log_file.flush()
-            continue
     return False
 
 
@@ -111,12 +183,16 @@ def is_open_chat_command(text: str) -> bool:
     norm = _normalize_cmd(text)
     if not norm:
         return False
-    cleaned = re.sub(r"^(?:sayuri[,:\s-]+)+", "", norm).strip()
-    cleaned = re.sub(r"\b(?:por favor|ai|agora)\b", " ", cleaned)
+    cleaned = re.sub(r"^(?:(?:oi|ei|ola|vamos|pode|por favor)\s+)*(?:sayuri[\s,:-]+)+", "", norm).strip()
+    cleaned = re.sub(r"^(?:vamos|pode)\s+", "", cleaned).strip()
+    cleaned = re.sub(r"\b(?:por favor|ai|agora|pra mim|para mim)\b", " ", cleaned)
     cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    targets = r"(?:chat|chato|xat|tchato|painel|interface|tela|janela|avatar|navegador)"
+    qualifiers = r"(?:\s+(?:da\s+sayuri|sayuri|web|3d|principal))?"
     patterns = (
-        r"^(?:abr[ai]|abrir|mostr[ae]|mostrar|exib[ai]|exibir)\s+(?:o\s+|seu\s+|a\s+|minha\s+)?(?:chat|chato|xat|tchato|painel|interface|tela|janela)(?:\s+(?:da\s+sayuri|web|3d))?$",
-        r"^(?:abr[ai]|abrir)\s+(?:o\s+)?127\.0\.0\.1(?::7860)?$",
+        rf"^(?:abr[ai]|abrir|mostr[ae]|mostrar|exib[ai]|exibir|cham[ae]|chamar|foc[ae]|focar)\s+(?:o\s+|seu\s+|a\s+|minha\s+|na\s+|no\s+)?{targets}{qualifiers}$",
+        rf"^(?:entr[ae]|entrar|ir|vai|va)\s+(?:para\s+o\s+|pro\s+|no\s+|na\s+)?{targets}{qualifiers}$",
+        r"^(?:abr[ai]|abrir|mostr[ae]|mostrar|exib[ai]|exibir)\s+(?:o\s+)?(?:http://)?127\.0\.0\.1(?::7860)?/?$",
     )
     return any(re.match(p, cleaned) for p in patterns)
 
