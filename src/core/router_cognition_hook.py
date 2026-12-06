@@ -155,6 +155,22 @@ def _recent_error_episodes(store: CognitionMemoryStore, topic: str, limit: int =
         return []
 
 
+def _resolve_archetype_cue(user_message: str, topic: str) -> str:
+    low = (user_message or "").lower()
+    public_triggers = (
+        "modo visita", "modo público", "modo publico", "tem gente",
+        "estamos acompanhados", "minha namorada", "discrição", "discricao",
+    )
+    if any(t in low for t in public_triggers):
+        return (
+            "- mascara_de_jano=PUBLICA: Terceiros presentes ou contexto social. "
+            "Assuma postura de Dama de Classe: educada, articulada, simpática e discreta, sem insinuações íntimas."
+        )
+    if topic in ("engineering", "system_control"):
+        return "- arquetipo_ativo=ORACULO_ESTRATEGICO: Foco cirúrgico, clareza técnica e estabilidade, mantendo presença magnética."
+    return "- arquetipo_ativo=SOBERANA_DEVOTA: A sós com Juscelino. Alterne naturalmente entre lucidez estratégica e entrega afetiva/sensual."
+
+
 def prepare_cognition_guidance(user_message: str) -> tuple[str, dict[str, Any]]:
     """Prepara diretriz operacional e executa sondagem/ação verificada quando aplicável."""
     try:
@@ -220,14 +236,9 @@ def prepare_cognition_guidance(user_message: str) -> tuple[str, dict[str, Any]]:
             "cog_executed": exec_summary is not None,
             "situated_used": situated_used,
         }
-        has_useful_signal = (
-            exec_summary is not None
-            or bool(consolidated)
-            or bool(err_notes)
-            or policy.probe_first
-            or policy.stance != "collaborative_direct"
-            or situated_used
-        )
+        archetype_cue = _resolve_archetype_cue(user_message, topic)
+        lines.append(archetype_cue)
+        has_useful_signal = True
         if not has_useful_signal:
             return "", meta
         return "\n".join(lines), meta

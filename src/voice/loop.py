@@ -12,6 +12,7 @@ from typing import Callable
 
 from src.voice.runner import SayuriRuntime
 from src.voice.wake_word import extract_voice_command, is_voice_command_decisive
+from pathlib import Path
 
 
 def _normalize_cmd(text: str) -> str:
@@ -188,10 +189,11 @@ def is_open_chat_command(text: str) -> bool:
     cleaned = re.sub(r"\b(?:por favor|ai|agora|pra mim|para mim)\b", " ", cleaned)
     cleaned = re.sub(r"\s+", " ", cleaned).strip()
     targets = r"(?:chat|chato|xat|tchato|painel|interface|tela|janela|avatar|navegador)"
-    qualifiers = r"(?:\s+(?:da\s+sayuri|sayuri|web|3d|principal))?"
+    qualifiers = r"(?:\s+(?:da\s+sayuri|sayuri|web|3d|principal|amarelo|azul|escuro|claro))*"
     patterns = (
-        rf"^(?:abr[ai]|abrir|mostr[ae]|mostrar|exib[ai]|exibir|cham[ae]|chamar|foc[ae]|focar)\s+(?:o\s+|seu\s+|a\s+|minha\s+|na\s+|no\s+)?{targets}{qualifiers}$",
+        rf"^(?:abr[ai]|abrir|mostr[ae]|mostrar|exib[ai]|exibir|cham[ae]|chamar|foc[ae]|focar)(?:\s+(?:o\s+|seu\s+|a\s+|minha\s+|na\s+|no\s+)?{targets})?{qualifiers}$",
         rf"^(?:entr[ae]|entrar|ir|vai|va)\s+(?:para\s+o\s+|pro\s+|no\s+|na\s+)?{targets}{qualifiers}$",
+        rf"^{targets}{qualifiers}$",
         r"^(?:abr[ai]|abrir|mostr[ae]|mostrar|exib[ai]|exibir)\s+(?:o\s+)?(?:http://)?127\.0\.0\.1(?::7860)?/?$",
     )
     return any(re.match(p, cleaned) for p in patterns)

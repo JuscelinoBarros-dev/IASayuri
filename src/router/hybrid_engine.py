@@ -302,8 +302,8 @@ def load_context_bundle(memory_path: Path | None = None, light: bool = False) ->
     s2_match = re.search(r"===\s*SECAO\s*2.*?\n(.*?)(?====\s*SECAO\s*3|$)", raw, flags=re.S | re.I)
     s3_match = re.search(r"===\s*SECAO\s*3.*?\n(.*)$", raw, flags=re.S | re.I)
 
-    id_limit = 1200 if light else 1800
-    ctx_limit = 800 if light else 1400
+    id_limit = 24000
+    ctx_limit = 12000
 
     identity = (s1_match.group(1).strip() if s1_match else raw[:id_limit]).strip()[:id_limit]
     user_context = (s2_match.group(1).strip() if s2_match else "").strip()[:ctx_limit]
