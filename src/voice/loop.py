@@ -188,7 +188,7 @@ def is_open_chat_command(text: str) -> bool:
     cleaned = re.sub(r"^(?:vamos|pode)\s+", "", cleaned).strip()
     cleaned = re.sub(r"\b(?:por favor|ai|agora|pra mim|para mim)\b", " ", cleaned)
     cleaned = re.sub(r"\s+", " ", cleaned).strip()
-    targets = r"(?:chat|chato|xat|tchato|painel|interface|tela|janela|avatar|navegador)"
+    targets = r"(?:chat|chato|xat|tchato|painel|interface|tela|janela|avatar|navegador|charme|xarme)"
     qualifiers = r"(?:\s+(?:da\s+sayuri|sayuri|web|3d|principal|amarelo|azul|escuro|claro))*"
     patterns = (
         rf"^(?:abr[ai]|abrir|mostr[ae]|mostrar|exib[ai]|exibir|cham[ae]|chamar|foc[ae]|focar)(?:\s+(?:o\s+|seu\s+|a\s+|minha\s+|na\s+|no\s+)?{targets})?{qualifiers}$",
