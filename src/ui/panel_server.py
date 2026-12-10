@@ -537,6 +537,8 @@ modeSelect.addEventListener("change", async () => {
     function sanitizeSayuriTextClient(text) {
       let t = String(text || "").trim();
       if (!t) return "";
+      t = t.replace(/\*\*\*[\s\S]*?\*\*\*/g, " ");
+      t = t.replace(/\*\*\*/g, " ");
       t = t.replace(/^\s*\[\d{4}-\d{2}-\d{2}[\sT]\d{2}:\d{2}(?::\d{2})?\]\s*/g, "");
       const m = t.match(/(?:^|\s)sayuri\s*(?:\([^)]*\))?\s*:\s*([\s\S]+)$/i);
       if (m) {
@@ -1429,6 +1431,29 @@ def _parse_history_entries(history_path: Path, limit: int = 80) -> list[dict]:
     return sliced
 
 
+import os as _os_think
+_DEFAULT_THINKING = _os_think.getenv("SAYURI_THINKING_DEFAULT", "false").strip().lower() in ("1", "true", "yes", "on")
+_CHAT_THINKING_STATE: dict[str, bool] = {}
+
+
+def _parse_think_chat_command(raw_text: str) -> tuple[bool | None, str | None]:
+    """
+    Retorna:
+      - (True/False, None): comando isolado (/think on ou /think off), sem texto extra.
+      - (True/False, resto): comando junto com texto, deve prosseguir com 'resto'.
+      - (None, None): não é comando /think.
+    """
+    txt = (raw_text or "").strip()
+    low = txt.lower()
+    if low == "/think on" or low.startswith("/think on "):
+        resto = txt[9:].strip()
+        return True, (resto if resto else None)
+    if low == "/think off" or low.startswith("/think off "):
+        resto = txt[10:].strip()
+        return False, (resto if resto else None)
+    return None, None
+
+
 def _extract_explicit_mission_goal(text: str) -> str | None:
     """Retorna o objetivo apenas quando houver solicitação explícita de missão no chat."""
     cleaned = (text or "").strip()
@@ -1585,6 +1610,37 @@ def run_panel(project_root: Path, host: str = "127.0.0.1", port: int = 7860) -> 
                     runtime.set_mode(req_mode)
 
                 raw_text = (body.get("text") or "").strip()
+                session_key = str(
+                    body.get("session_id")
+                    or body.get("chat_id")
+                    or body.get("thread_id")
+                    or "default"
+                ).strip() or "default"
+                current_think = _CHAT_THINKING_STATE.get(session_key, _DEFAULT_THINKING)
+                think_cmd, think_remainder = _parse_think_chat_command(raw_text)
+                if think_cmd is not None:
+                    _CHAT_THINKING_STATE[session_key] = think_cmd
+                    current_think = think_cmd
+                    if think_remainder is None:
+                        reply = (
+                            "Modo pensamento ativado neste chat."
+                            if think_cmd
+                            else "Modo pensamento desativado neste chat."
+                        )
+                        spec = anim_mgr.sync_from_turn("determinada", mode=runtime.mode, speaking=False)
+                        self._send_json({
+                            "text_to_speak": reply,
+                            "emocao": spec.emocao,
+                            "mode_used": runtime.mode,
+                            "model_used": "think_toggle",
+                            "anim_id": spec.anim_id,
+                            "thinking_enabled": current_think,
+                            "voice_decisive": bool(body.get("voice_decisive", True)),
+                            "wake_matched": False,
+                            "audio_data_url": "",
+                        })
+                        return
+                    raw_text = think_remainder
                 has_wake, cleaned_text = strip_wake_word(raw_text, require_wake=False)
                 text = cleaned_text if has_wake else raw_text
 
@@ -1646,7 +1702,7 @@ def run_panel(project_root: Path, host: str = "127.0.0.1", port: int = 7860) -> 
                 full_prompt = "\n".join([p for p in (text, *attach_parts) if p]).strip()
                 t_req_start = time.perf_counter()
                 try:
-                    out = runtime.handle_utterance(full_prompt, from_chat_ui=(body.get("source") == "chat_ui"))
+                    out = runtime.handle_utterance(full_prompt, from_chat_ui=(body.get("source") == "chat_ui"), thinking=current_think)
                 except Exception as exc:
                     print(f"[SayuriV3 Panel] Erro em /api/chat: {exc}", flush=True)
                     spec = anim_mgr.sync_from_turn("determinada", mode=runtime.mode, speaking=False)

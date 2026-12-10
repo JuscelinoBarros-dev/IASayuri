@@ -34,3 +34,4 @@ memory/
 .env
 memory/floating_avatar_manual.json
 memory/floating_avatar_state.json
+backups_cmd/

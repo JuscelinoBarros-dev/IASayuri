@@ -88,8 +88,8 @@ class LegacyVoiceAdapter:
         buf.seek(0)
 
         recognizer = sr.Recognizer()
-        recognizer.pause_threshold = 2.0
-        recognizer.non_speaking_duration = 1.2
+        recognizer.pause_threshold = 1.2
+        recognizer.non_speaking_duration = 0.6
         try:
             with sr.AudioFile(buf) as source:
                 audio_data = recognizer.record(source)

@@ -249,7 +249,7 @@ class SayuriVoiceRunner:
             return self._emit_local_reply("Ação pendente concluída.", "determinada", "confirm_done")
         return None
 
-    def handle_utterance(self, utterance: str, *, from_chat_ui: bool = False) -> VoiceTurnOutput:
+    def handle_utterance(self, utterance: str, *, from_chat_ui: bool = False, thinking: bool | None = None) -> VoiceTurnOutput:
         t_start = time.perf_counter()
         clean = (utterance or "").strip()
         if not clean:
@@ -322,7 +322,7 @@ class SayuriVoiceRunner:
         web_snippet = compact_web_summary(web_query, max_chars=200) if web_query else None
 
         effective_snippet = self._build_turn_context_hint(clean, web_snippet)
-        turn: TurnResult = self.engine.generate(clean, web_snippet=effective_snippet)
+        turn: TurnResult = self.engine.generate(clean, web_snippet=effective_snippet, thinking=thinking)
         raw_mem = (
             getattr(self, "memory_path", None)
             or getattr(getattr(self, "engine", None), "memory_path", None)
